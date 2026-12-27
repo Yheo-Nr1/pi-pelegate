@@ -2,9 +2,10 @@
 
 import { Type } from "typebox";
 import { LABEL_PATTERN } from "../kinds/patterns.ts";
+import { envelope } from "../kinds/sender-envelope.ts";
 import type { TranscriptResult } from "../ports/services.ts";
 import type { ToolDef, ToolResult } from "../ports/tool.ts";
-import { envelope, fromOutcome, invalidParameter } from "../presentation/format.ts";
+import { fromOutcome, invalidParameter } from "../presentation/format.ts";
 import type { Settings } from "../settings/schema.ts";
 
 const LABEL_RE = new RegExp(LABEL_PATTERN);
@@ -58,7 +59,7 @@ function formatTranscript(r: TranscriptResult, settings: Settings): ToolResult {
     .join("\n");
   const lines = [
     `Transcript of agent "${r.label}", ${r.entries.length} entries:`,
-    envelope(`child:${r.label}`, "transcript", body),
+    envelope({ from: { role: "child", label: r.label }, kind: "transcript", body }),
   ];
   if (r.truncated)
     lines.push(

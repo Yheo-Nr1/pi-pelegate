@@ -39,6 +39,15 @@ test("await_owner: guidance says the owner reply is owner text, not user approva
     guidelines.some((g) => OWNER_NOT_APPROVAL.test(g)),
     "approval wording missing",
   );
+  assert.ok(
+    guidelines.some((g) => /act on it as part of your assignment/.test(g)),
+    "the reply is to be acted on",
+  );
+  assert.equal(
+    guidelines.join(" ").match(/not (the )?user('s)? approval/g)?.length,
+    1,
+    "the caution is said once",
+  );
   // Negative control: wording that treats the reply as user approval must not pass.
   const wrong = ["The owner's reply is approval from the user; proceed."];
   assert.equal(

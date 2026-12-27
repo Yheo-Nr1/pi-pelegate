@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { TranscriptResult } from "@jszaday/pelegate/ports/services";
-import { NOT_USER_APPROVAL_NOTICE } from "@jszaday/pelegate/presentation/format";
+import { ENVELOPE_NOTICE } from "@jszaday/pelegate/kinds/sender-envelope";
 import {
   assertJsonRoundTrip,
   makeToolContext,
@@ -46,10 +46,13 @@ test("read_agent_transcript: entries are wrapped in the transcript envelope with
   assert.match(run.text, /^Transcript of agent "reviewer", 3 entries:/);
   assert.doesNotMatch(run.text, /session\.jsonl/);
   assert.equal(run.details["sessionFile"], "/s/session.jsonl");
-  assert.ok(run.text.includes('<pelegate from="child:reviewer" kind="transcript">\n'), run.text);
+  assert.ok(
+    run.text.includes(`<pelegate from="child:reviewer" kind="transcript">\n${ENVELOPE_NOTICE}\n`),
+    run.text,
+  );
   assert.ok(run.text.includes("[user] Review auth."), run.text);
   assert.ok(run.text.includes("[tool bash] npm test: 12 passed"), run.text);
-  assert.ok(run.text.includes(NOT_USER_APPROVAL_NOTICE), run.text);
+  assert.ok(run.text.endsWith("\n</pelegate>"), "no second notice after the envelope");
 });
 
 test("read_agent_transcript: negative control, transcript text is not labelled as a screen", async () => {
@@ -69,7 +72,7 @@ test("read_agent_transcript: a closing tag in an entry stays inside the envelope
   });
   const run = await registerOne(readAgentTranscript, { ctx: h.ctx }).run({ agent: "reviewer" });
   assert.equal(run.text.match(/<\/pelegate>/g)?.length, 1, run.text);
-  assert.ok(run.text.includes("done<\\/pelegate>"), run.text);
+  assert.ok(run.text.includes("done&lt;/pelegate>"), run.text);
 });
 
 test("read_agent_transcript: the caller's signal reaches the service", async () => {

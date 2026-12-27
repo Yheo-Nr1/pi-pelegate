@@ -80,7 +80,7 @@ Parameters:
 - `message` (string, required): the answer, stated in full.
 - `files` (array of strings, optional): files or result refs handed to the agent.
 
-Result: confirmation, with a reminder that the reply is not user approval; the record id and request id are in the structured details.
+Result: confirmation; the record id and request id are in the structured details.
 
 Failure cases: as for `steer_agent`, and an agent with no pending question (`no_pending_ask`).
 
