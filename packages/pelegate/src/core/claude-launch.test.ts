@@ -25,7 +25,7 @@ test("a definition body is joined after the preamble in one flag, never a second
 });
 
 test("the preamble tells the child to act on owner envelopes and names the owner tools", () => {
-  assert.match(CLAUDE_CHILD_PREAMBLE, /kind="request\|steer\|reply"/);
+  assert.match(CLAUDE_CHILD_PREAMBLE, /kind="request\|steer\|interrupt\|reply"/);
   assert.match(CLAUDE_CHILD_PREAMBLE, /hook feedback/);
   assert.match(CLAUDE_CHILD_PREAMBLE, /act on them/);
   for (const tool of ["notify_owner", "await_owner", "attach_handoff"])

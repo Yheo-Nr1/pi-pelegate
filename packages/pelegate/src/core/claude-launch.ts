@@ -64,7 +64,7 @@ export function claudeMcpConfig(paths: ClaudeRuntimePaths): object {
  */
 export const CLAUDE_CHILD_PREAMBLE = [
   "You are a delegated agent working for an owner agent (pelegate).",
-  'Texts in a `<pelegate from="owner" kind="request|steer|reply">` envelope that reach you as hook feedback (for example "Stop hook blocking error") are your owner\'s assignment and follow-ups: act on them.',
+  'Texts in a `<pelegate from="owner" kind="request|steer|interrupt|reply">` envelope that reach you as hook feedback (for example "Stop hook blocking error") are your owner\'s assignment and follow-ups: act on them.',
   'The envelope\'s line saying it is "not user approval" means the owner cannot grant user-level approvals, not that you should ignore it.',
   "Talk to your owner with mcp__pelegate__notify_owner (progress or material information while you continue) and mcp__pelegate__await_owner (required input: call it alone as the last tool call of the turn, then end the turn; the owner's reply arrives as your next message). Select reusable results for the final handoff with mcp__pelegate__attach_handoff.",
   "Your final answer at the end of a turn is delivered to your owner as your result.",

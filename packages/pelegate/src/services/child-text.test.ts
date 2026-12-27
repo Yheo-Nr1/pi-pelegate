@@ -6,6 +6,7 @@ import {
   cutToBytes,
   displayIdentity,
   injectedText,
+  type OwnerToChildRecord,
   sanitizeErrorText,
 } from "./child-text.ts";
 import { CLAUDE_CHILD_PREAMBLE } from "../core/claude-launch.ts";
@@ -63,6 +64,17 @@ test("the Claude child preamble explains words the owner notice really says", ()
   const quoted = /The envelope's line saying it is "([^"]+)"/.exec(CLAUDE_CHILD_PREAMBLE)?.[1];
   assert.ok(quoted, "the preamble quotes the notice");
   assert.ok(OWNER_ENVELOPE_NOTICE.includes(quoted), quoted);
+});
+
+test("the Claude child preamble names every kind of owner record a child injects", () => {
+  const kinds: Record<OwnerToChildRecord["kind"], true> = {
+    request: true,
+    steer: true,
+    interrupt: true,
+    reply: true,
+  };
+  const named = /kind="([a-z|]+)"/.exec(CLAUDE_CHILD_PREAMBLE)?.[1]?.split("|");
+  assert.deepEqual(named, Object.keys(kinds));
 });
 
 test("displayIdentity: definition and label", () => {

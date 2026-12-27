@@ -13,11 +13,12 @@
 // - The notice depends on the sender, which also settles who reads it: only a child is sent
 //   `from="owner"`, and that text is its assignment. Everything else keeps the full guard.
 // - The notice comes before the body, so it is read before any claim the body makes.
-// - Attribute values are XML-escaped (& < > " ' and line breaks), so a label or name cannot close the
-//   attribute or the tag, or start a line of its own.
-// - The body is neutralized, not rejected: every `<` that begins `<pelegate` or `</pelegate`
-//   (case-insensitive, optional whitespace) is rewritten to `&lt;`, so the body can never open or
-//   close an envelope. Other text is left intact so code and markup in results stay readable.
+// - Attribute values are XML-escaped, and characters that break a line, are invisible or reorder text
+//   become numeric entities, so a label or name cannot close the attribute or the tag, start a line
+//   of its own, or be displayed as something else.
+// - The body is neutralized, not rejected: every bracket that begins a `pelegate` tag, or something
+//   that reads as one (TAG_LIKE), is rewritten to `&lt;`, so the body can never open or close an
+//   envelope. Other text is left intact so code and markup in results stay readable.
 
 export type EnvelopeSender =
   | { role: "owner" }
@@ -61,16 +62,36 @@ const ATTRIBUTE_ESCAPES: Record<string, string> = {
   ">": "&gt;",
   '"': "&quot;",
   "'": "&#39;",
-  "\n": "&#10;",
-  "\r": "&#13;",
 };
 
-const escapeAttribute = (value: string): string =>
-  value.replace(/[&<>"'\n\r]/g, (c) => ATTRIBUTE_ESCAPES[c]!);
+/** Control, format (zero-width, bidirectional), line- and paragraph-separator characters. */
+const UNPRINTABLE = String.raw`\p{Cc}\p{Cf}\p{Zl}\p{Zp}`;
 
-// The slash and the space after it are one optional group, so a `<` before a long run of spaces (a
-// terminal screen) is scanned once, not once per space.
-const TAG_LIKE = /<(?=\s*(?:\/\s*)?pelegate)/gi;
+// The wide and small forms of < > and " are escaped too: they read as the character they stand for.
+const ATTRIBUTE_UNSAFE = new RegExp(
+  String.raw`[&<>"'\u{ff1c}\u{fe64}\u{ff1e}\u{fe65}\u{ff02}${UNPRINTABLE}]`,
+  "gu",
+);
+
+const escapeAttribute = (value: string): string =>
+  value.replace(ATTRIBUTE_UNSAFE, (c) => ATTRIBUTE_ESCAPES[c] ?? `&#${c.codePointAt(0)};`);
+
+// What reads as the start of a `pelegate` tag: a bracket (also in its wide or small form), then any
+// run of space, slashes, backslashes and characters that show nothing, then the name in any case,
+// with ASCII or full-width letters and such characters between them.
+// - Accepted limit: look-alike letters of other alphabets (a Cyrillic e) and mathematical letters are
+//   not caught. There is no closed list of them, and the tag they form is not spelled `pelegate`.
+// - Linear time: no part can match what follows it, so there is nothing to backtrack into, and the
+//   run stops at the next bracket.
+const INVISIBLE = String.raw`\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}`;
+const WIDE_OFFSET = 0xfee0; // pelegate-protocol: Unicode distance from an ASCII letter to its full-width form
+const NAME = [..."pelegate"]
+  .map((c) => `[${c}${String.fromCodePoint(c.codePointAt(0)! + WIDE_OFFSET)}]`)
+  .join(`[${INVISIBLE}]*`);
+const TAG_LIKE = new RegExp(
+  String.raw`[<\u{ff1c}\u{fe64}](?=[\s\\/\u{ff0f}\u{ff3c}\u{fe68}\u{2044}\u{2215}${INVISIBLE}]*${NAME})`,
+  "giu",
+);
 
 function senderAttribute(from: EnvelopeSender): string {
   switch (from.role) {
