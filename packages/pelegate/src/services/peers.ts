@@ -9,8 +9,9 @@
 //   `peers_unavailable` naming which condition failed, and `start` does nothing.
 // - `start` labels this session's own terminal `pelegate.peer=<sessionId>`, `pelegate.peer.name`
 //   and `pelegate.peer.cwd`, watches `<dataRoot>/peers/<sessionId>`, and schedules the peer GC
-//   every `mailbox.gcIntervalMs` (once soon after start). A failed label is reported once and
-//   retried at each GC tick, so a core that comes up later still lists this session. `stop`
+//   every `mailbox.gcIntervalMs` (once soon after start). Labels are retried more often than the
+//   dead-inbox grace, independently of GC, so a briefly unlabelled live session can be listed
+//   again before its inbox is eligible for removal. `stop`
 //   removes the labels (best effort, never throws) and is idempotent; a `stop` that races a
 //   `start` still removes labels the start set after it (amendment R1).
 // - `list` reads `terminal.list` (live terminals only) and keeps those carrying a non-empty
@@ -186,6 +187,10 @@ export class PeerServiceImpl implements PeerService {
     );
     run.guard.own(() => run.unwatch?.());
     run.guard.setInterval(() => this.#sweep(run), settings.mailbox.gcIntervalMs);
+    run.guard.setInterval(
+      () => void this.#label(run),
+      Math.min(settings.mailbox.gcIntervalMs, Math.max(1, settings.peers.deadInboxGraceMs / 2)),
+    );
     run.guard.setTimeout(() => this.#sweep(run), 0);
     await this.#label(run);
     this.#drain(run);
@@ -352,13 +357,9 @@ export class PeerServiceImpl implements PeerService {
   }
 
   async #sweep(run: Run): Promise<void> {
-    if (run.guard.disposed || run.gcRunning) return;
+    if (run.guard.disposed || run.gcRunning || !run.labelled) return;
     run.gcRunning = true;
     try {
-      // Every sweep, not only while unlabelled: labels cleared behind our back (a user `hc label`,
-      // a core restart) must be put back or other sessions stop listing us.
-      await this.#label(run);
-      if (run.guard.disposed) return;
       const outcome = await this.collectGarbage(run.guard.signal);
       if (run.guard.disposed) return;
       if (!outcome.ok) {
@@ -389,12 +390,15 @@ export class PeerServiceImpl implements PeerService {
       await hc.label(terminal, labels, run.guard.signal);
     } catch (error) {
       if (run.guard.disposed) return;
+      run.labelled = false;
+      const unmarked = this.#d.collector.unmarkCore(identity.sessionId);
+      if (unmarked !== undefined) notifier.alert(inlineText(unmarked), "warning");
       const message = errorText(error);
       logger.warn("peers: could not label this terminal", { terminal, error: message });
       if (run.labelProblem !== message) {
         run.labelProblem = message;
         notifier.alert(
-          `pelegate could not label terminal ${terminal} as a peer (${message}), so other sessions cannot list this one. Start or reconnect herdr-core (hc server start); pelegate retries every mailbox.gcIntervalMs.`,
+          `pelegate could not label terminal ${terminal} as a peer (${message}), so other sessions cannot list this one. Start or reconnect herdr-core (hc server start); pelegate retries before the peer inbox grace expires.`,
           "warning",
         );
       }

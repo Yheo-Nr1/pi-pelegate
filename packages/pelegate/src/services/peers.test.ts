@@ -655,6 +655,47 @@ test("hc down: list is hc_unavailable and a failed label is alerted once, then r
   assert.equal(alice.notifier.alerts.length, 1, "the same problem is not alerted again");
 });
 
+test("GC (#458): missing labels are restored before the dead-inbox grace", async (t) => {
+  const p = peersWorld(t, {
+    mailbox: { gcIntervalMs: 86400000 },
+    peers: { deadInboxGraceMs: 600000 },
+  });
+  const alice = await p.session(ALICE, "alice");
+  await alice.svc.start();
+  await p.w.clock.advanceAsync(0);
+  await p.w.hc.label(alice.terminal!, {
+    [LABEL_PEER]: "",
+    [LABEL_PEER_NAME]: "",
+    [LABEL_PEER_CWD]: "",
+  });
+
+  await p.w.clock.advanceAsync(p.settings.peers.deadInboxGraceMs / 2);
+  assert.equal(p.w.hc.peek(alice.terminal!)!.labels[LABEL_PEER], ALICE);
+});
+
+test("GC (#458): a failed relabel removes the short-grace core mark", async (t) => {
+  const p = peersWorld(t, {
+    mailbox: { retentionMs: 3600000, gcIntervalMs: 86400000 },
+    peers: { deadInboxGraceMs: 600000 },
+  });
+  const alice = await p.session(ALICE, "alice");
+  const bob = await p.session(BOB, "bob");
+  await alice.svc.start();
+  await bob.svc.start();
+  await p.w.clock.advanceAsync(0);
+  await p.w.hc.label(bob.terminal!, {
+    [LABEL_PEER]: "",
+    [LABEL_PEER_NAME]: "",
+    [LABEL_PEER_CWD]: "",
+  });
+  p.w.hc.failAlways("terminal.label", { kind: "connect", message: "hc is not running" });
+
+  await p.w.clock.advanceAsync(p.settings.peers.deadInboxGraceMs + 60000);
+  const report = expectOk(await driveSweep(p, alice.svc.collectGarbage()));
+  assert.deepEqual(report.removedInboxes, []);
+  assert.ok(existsSync(p.store.peerInbox(BOB)), "unknown-core inboxes get the longer retention");
+});
+
 // ---------------------------------------------------------------------------------------------
 // Size limits
 
