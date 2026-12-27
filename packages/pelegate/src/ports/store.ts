@@ -24,6 +24,45 @@ export type RecipientSide = "child" | "owner" | "peer";
 /** Releases a claim. Idempotent. */
 export type Release = () => void;
 
+/**
+ * What is known about the processes that claimed an owner session (#26): `dead` only when every one
+ * of them left or is proven gone; `unproven` when one can be judged neither way (another host or
+ * process namespace, an unreadable record); `unrecorded` when none claimed it (an older build).
+ */
+export type OwnerVerdict = "alive" | "dead" | "unproven" | "unrecorded";
+
+/** A terminal and the id of the hc core it belongs to. */
+export interface OwnerTerminal {
+  terminalId: string;
+  coreId: string;
+}
+
+/** What hc said just now: the core read, and which of the terminals asked about are not live on it. */
+export interface GoneTerminals {
+  coreId: string;
+  gone: ReadonlySet<string>;
+}
+
+/** Which processes own which sessions, so that another session can tell a dead owner from one hc cannot see. */
+export interface OwnerPresence {
+  /**
+   * Records that this process owns `sessionId`; a no-op after `leave`. `own` is this process's hc
+   * terminal; once given it stays in every later record.
+   */
+  claim(sessionId: string, own?: OwnerTerminal): void;
+  /** This process no longer owns what it claimed. */
+  leave(): void;
+  /** The terminals on core `coreId` that the records of `sessionId` name. */
+  terminals(sessionId: string, coreId: string): string[];
+  /** Without `hc`, a record of another host identifier is never proven gone. */
+  judge(sessionId: string, hc?: GoneTerminals): OwnerVerdict;
+  /**
+   * Removes what no longer protects anything: of sessions not in `owning`, records of gone processes
+   * and unproven ones not written since `olderThan`; old temporary files and empty directories.
+   */
+  prune(owning: ReadonlySet<string>, olderThan: number): void;
+}
+
 export interface MailboxEntry {
   mailbox: MailboxId;
   state: AgentState;

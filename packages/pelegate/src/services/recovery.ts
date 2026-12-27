@@ -12,13 +12,14 @@
 //   which resolve real paths and refuse symlinks and anything outside the data root (R3, R18);
 //   orphan children go through the shared `terminate`, which re-checks the run label and core id.
 // - An orphan is a child whose owning session is not this one (R13), whose chain of owners does not
-//   lead to this session, that has been silent for `delegation.orphanTtlMs`, and whose owner does
-//   not demonstrably live on: a live `parent` terminal that is not ours means another pi process
-//   still owns it. The owner's liveness cannot be proven otherwise; reopen if orphans are reclaimed
-//   under a live owner.
+//   lead to this session, that has been silent for `delegation.orphanTtlMs`, and whose owner is
+//   proven gone (#26). A live `parent` terminal that is not ours means it lives. Otherwise the
+//   owner's presence record decides (store/owner-presence.ts): a live or unprovable one keeps the
+//   child. With no record (an older build) only a `parent` that is gone is proof; a child of an
+//   owner that never had a terminal is kept. hc not listing an owner proves nothing by itself.
 // - The orphan sweep (#sweepOrphans, at owner start and on every GC round) is separate from that
 //   TTL rule: a live terminal of this scope whose owner session is exited or being stopped, or has
-//   no mailbox state and no live parent terminal, cannot be told to stop by anyone, so it is
+//   no mailbox state and is proven gone as above, cannot be told to stop by anyone, so it is
 //   fenced and its subtree reaped at once (shared/reap.ts), and the user is told once. Terminals
 //   owned by the scope's root session are never swept (they outlive the root by design), and
 //   nothing outside this scope's label is touched.
@@ -39,6 +40,9 @@ import type {
   MailboxEntry,
   MailboxIssue,
   MailboxStore,
+  GoneTerminals,
+  OwnerPresence,
+  OwnerVerdict,
   RecipientSide,
   SessionReader,
 } from "../ports/store.ts";
@@ -91,6 +95,8 @@ export interface RecoveryDeps extends CommonDeps {
   sessions: SessionReader;
   notifier: Notifier;
   status?: Pick<StatusTracker, "refresh">;
+  /** Proves owners dead (see the header). Without it every owner counts as unrecorded. */
+  owners?: OwnerPresence;
   /**
    * The store-level lease that lets one session per data root run each interval's store-wide
    * cleanup (mailboxes, temp files, evidence). Without it (no shared data root, a test) every
@@ -126,6 +132,8 @@ export class RecoveryService implements Recovery {
   async #recover(signal?: AbortSignal): Promise<RecoveryReport> {
     const { hc, store, identity, logger, settings } = this.#d;
     const report: RecoveryReport = { reattached: [], exited: [], unknownTerminals: [], issues: [] };
+    // Before hc is read: an owner that cannot reach hc now is alive all the same.
+    this.#claimOwnSession(report.issues);
     const owned = listOwnedAgents(store, identity);
     for (const issue of owned.issues) report.issues.push(issue.message);
 
@@ -133,6 +141,8 @@ export class RecoveryService implements Recovery {
     let coreId: string;
     try {
       coreId = (await hc.serverStatus(signal)).core.id;
+      // And again with the core id, once read, so the record can name this process's terminal.
+      this.#claimOwnSession(report.issues, coreId);
       terminals = (
         await hc.list({ all: true, labels: { [LABEL_OWNER]: identity.sessionId } }, signal)
       ).terminals;
@@ -326,6 +336,7 @@ export class RecoveryService implements Recovery {
       issues: [],
     };
     const cutoff = clock.now() - settings.mailbox.retentionMs;
+    this.#claimOwnSession(report.issues, await this.#ownCoreId(signal));
 
     // Orphan work is per-session safety work and always runs, since it acts only on this hc core's
     // terminals. Store-wide work (every scope's mailboxes, peer inboxes and evidence) runs in one
@@ -387,6 +398,14 @@ export class RecoveryService implements Recovery {
       }
 
       const reclaimScan = await orphans();
+      try {
+        await this.#pruneOwners(cutoff, signal, reclaimScan);
+      } catch (error) {
+        if (isAbortError(error) || signal?.aborted) throw error;
+        report.issues.push(
+          `Owner-record cleanup failed (${describe(error)}); old records stay in the data directory's owners folder. Check that it is readable and writable and run again.`,
+        );
+      }
       try {
         // The first usage may reuse the reclaim's scan, taken just now (after the mailbox cleanup, so
         // it already reflects the removals) when the reclaim changed no mailbox. That is safe because nothing is removed on this read
@@ -467,6 +486,60 @@ export class RecoveryService implements Recovery {
       issues: report.issues.length,
     });
     return report;
+  }
+
+  #claimOwnSession(issues: string[], coreId?: string): void {
+    const { owners, identity } = this.#d;
+    const { terminalId } = identity;
+    const own =
+      terminalId === undefined || coreId === undefined ? undefined : { terminalId, coreId };
+    try {
+      owners?.claim(identity.sessionId, own);
+    } catch (error) {
+      const issue = describe(error);
+      if (!issues.includes(issue)) issues.push(issue);
+    }
+  }
+
+  /** The core of this session's terminal; undefined outside hc or when hc cannot be read now. */
+  async #ownCoreId(signal?: AbortSignal): Promise<string | undefined> {
+    if (this.#d.owners === undefined || this.#d.identity.terminalId === undefined) return undefined;
+    try {
+      return (await this.#d.hc.serverStatus(signal)).core.id;
+    } catch (error) {
+      if (isAbortError(error) || signal?.aborted) throw error;
+      this.#d.logger.debug("owner record: hc core not read", { error: describe(error) });
+      return undefined;
+    }
+  }
+
+  /** Which of the owner's recorded terminals are not live now; undefined unless hc answered for all. */
+  async #goneTerminals(owner: string, signal?: AbortSignal): Promise<GoneTerminals | undefined> {
+    const { owners, hc, logger } = this.#d;
+    if (owners === undefined) return undefined;
+    try {
+      const coreId = (await hc.serverStatus(signal)).core.id;
+      const gone = new Set<string>();
+      for (const id of owners.terminals(owner, coreId))
+        if ((await hc.get(id, signal))?.state !== "live") gone.add(id);
+      return { coreId, gone };
+    } catch (error) {
+      if (isAbortError(error) || signal?.aborted) throw error;
+      logger.debug("owner's terminals not read, so they prove nothing", {
+        owner,
+        error: describe(error),
+      });
+      return undefined;
+    }
+  }
+
+  /** Bounds the owner records. An unreadable mailbox may name an owner, so it stops the removal. */
+  async #pruneOwners(olderThan: number, signal?: AbortSignal, scanned?: ScanResult): Promise<void> {
+    const { owners } = this.#d;
+    if (owners === undefined) return;
+    const { entries, issues } = scanned ?? (await this.#scan(signal));
+    if (issues.length > 0) return;
+    owners.prune(new Set(entries.map((e) => e.state.ownerSessionId)), olderThan);
   }
 
   /**
@@ -595,7 +668,7 @@ export class RecoveryService implements Recovery {
           );
           continue;
         }
-        if (await this.#ownerLives(term, signal)) continue;
+        if (await this.#ownerMayLive(state.ownerSessionId, term, signal)) continue;
         // Re-check just before acting (FM-18/27): the child must still be the same run, idle for
         // the whole TTL.
         const fresh = store.readState(mailbox);
@@ -701,9 +774,9 @@ export class RecoveryService implements Recovery {
       if (owner === identity.scopeId) return false;
       const runs = bySession.get(owner);
       if (runs === undefined || runs.length === 0) {
-        if (term.parent === null || term.parent === undefined) return true;
-        const parent = await hc.get(term.parent, sig);
-        return parent === undefined || parent.state !== "live";
+        const parent = term.parent ?? undefined;
+        if (parent !== undefined && (await hc.get(parent, sig))?.state === "live") return false;
+        return this.#provenGone(owner, parent !== undefined, sig);
       }
       // A resumed session has several runs: the one still running, else the latest, decides.
       const current =
@@ -744,21 +817,30 @@ export class RecoveryService implements Recovery {
     return out.stopped;
   }
 
+  /** A live `parent` terminal that is not ours, or an owner not proven gone (see the header). */
+  async #ownerMayLive(owner: string, term: HcTerminal, signal?: AbortSignal): Promise<boolean> {
+    const parent = term.parent ?? undefined;
+    if (parent !== undefined && parent !== this.#d.identity.terminalId) {
+      const found = await this.#d.hc.get(parent, signal);
+      if (found?.state === "live") return true;
+    }
+    return !(await this.#provenGone(owner, parent !== undefined, signal));
+  }
+
   /**
-   * The child's `parent` terminal is alive and is not this session's own: another pi process owns it.
-   *
-   * TODO(#26) P3: an owner running outside hc has no terminal, so its children have
-   * no `parent`; they are treated as orphaned (owner dead) once orphanTtlMs passes, although the
-   * owner may be alive. Settling the same agent from two processes is also not atomic. Current
-   * behavior: parent liveness is the only proof of a living owner; a session-activity proof is
-   * needed to do better.
+   * The verdict once no live `parent` terminal speaks for the owner. TODO(#26) P3: settling the same
+   * agent from two processes is not atomic.
    */
-  async #ownerLives(term: HcTerminal, signal?: AbortSignal): Promise<boolean> {
-    const parent = term.parent;
-    if (parent === null || parent === undefined || parent === this.#d.identity.terminalId)
-      return false;
-    const found = await this.#d.hc.get(parent, signal);
-    return found !== undefined && found.state === "live";
+  async #provenGone(owner: string, hadTerminal: boolean, signal?: AbortSignal): Promise<boolean> {
+    const hc = await this.#goneTerminals(owner, signal);
+    const verdict: OwnerVerdict = this.#d.owners?.judge(owner, hc) ?? "unrecorded";
+    if (verdict === "dead" || (verdict === "unrecorded" && hadTerminal)) return true;
+    if (verdict !== "alive")
+      this.#d.logger.debug("agent kept: its owner cannot be proven gone", {
+        owner,
+        verdict,
+      });
+    return false;
   }
 }
 
