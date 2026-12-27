@@ -1,7 +1,7 @@
 // Child process of journal-migration.test.ts: runs migrate or bump against a real lock and file
 // system. With `blockAt` it announces "reached N" on stdout at that step's hook and then blocks, so
 // the parent can SIGKILL it at a known point. With `retryMs` it retries a busy claim until done.
-import { writeSync } from "node:fs";
+import { existsSync, writeFileSync, writeSync } from "node:fs";
 import { nodeJournalFs } from "../journal/fs.ts";
 import { bump, migrate, type BumpResult, type MigrationResult } from "../journal/migration.ts";
 import { createMigrationLock } from "./journal-lock.ts";
@@ -16,7 +16,9 @@ type Args = {
   blockAt?: number;
   expectedEpoch?: string;
   retryMs?: number;
-  startAt?: number;
+  /** With `gate`: write `ready`, then wait until `gate` exists before starting (a synchronised race). */
+  ready?: string;
+  gate?: string;
 };
 
 const ARGS_INDEX = 2; // pelegate-protocol: argv[2] is the first argument after node and the script path
@@ -25,11 +27,13 @@ const stdoutFd = 1; // pelegate-protocol: POSIX standard output, written synchro
 const sleeper = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 
 function sleep(ms: number | undefined): void {
+  // pelegate-real-time: a child process blocks on real time while the parent holds the gate or kills it at a step; the parent bounds every wait
   Atomics.wait(sleeper, 0, 0, ms);
 }
 
-while (args.startAt !== undefined && Date.now() < args.startAt) {
-  // spin until the common start time
+if (args.ready !== undefined && args.gate !== undefined) {
+  writeFileSync(args.ready, "");
+  while (!existsSync(args.gate)) sleep(1);
 }
 
 const common = {
