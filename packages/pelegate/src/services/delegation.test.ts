@@ -18,6 +18,7 @@ import {
   type DelegationWorld,
 } from "../../test/support/delegation-world.ts";
 import { definition } from "../../test/support/delegation-world.ts";
+import { claudeInheritedModel } from "../definitions/claude-launch-args.ts";
 import { Delegation } from "./delegation.ts";
 
 const delegate = (
@@ -951,6 +952,7 @@ test("the diagnostic screen read happens once after launch.startDiagnosticTimeou
 // ---- Claude Code children ------------------------------------------------------------------------
 
 const CLAUDE_PATH = "/opt/claude/bin/claude";
+const CLAUDE_RUNTIME = { nodePath: "/opt/node", mainPath: "/opt/pelegate/src/cli/main.ts" };
 async function claudeWorld(
   t: Parameters<typeof newWorld>[0],
   options: Parameters<typeof newWorld>[1] = {},
@@ -960,10 +962,7 @@ async function claudeWorld(
   world.commands.set("claude", CLAUDE_PATH);
   world.svc = new Delegation({
     ...world.deps,
-    claudeRuntime: {
-      nodePath: "/opt/node",
-      mainPath: "/opt/pelegate/src/cli/main.ts",
-    },
+    claudeRuntime: CLAUDE_RUNTIME,
   });
   return world;
 }
@@ -981,7 +980,7 @@ test("harness claude launches the resolved claude executable with no pi flags", 
   assert.equal(world.runs[1]!.argv[3], PI_PATH);
 });
 
-test("harness claude: a per-call model is passed with --model, a per-call thinking is refused before launch (#68)", async (t) => {
+test("harness claude: a per-call model is passed with --model, a per-call thinking reaches the plan (#68)", async (t) => {
   const world = await claudeWorld(t, {
     settings: settingsWith({ delegation: { allowAgentModelOverrides: true } }),
   });
@@ -989,15 +988,33 @@ test("harness claude: a per-call model is passed with --model, a per-call thinki
   expectOk(await delegate(world, { definition: "claudey", label: "cl", model: "claude-haiku" }));
   const argv = world.runs[0]!.argv;
   assert.equal(argv[argv.indexOf("--model") + 1], "claude-haiku");
-  const err = expectFailure(
-    await delegate(world, { definition: "claudey", label: "cl2", thinking: "high" }),
-    "invalid_request",
-  );
-  assert.match(err.message, /Claude Code.*thinking level.*#68/s);
-  assert.match(err.action, /Omit `thinking`/);
-  assert.equal(world.runs.length, 1, "the refused call launched nothing");
-  // Negative control: a pi definition takes the same thinking level.
-  expectOk(await delegate(world, { label: "pi", thinking: "high" }));
+  expectOk(await delegate(world, { definition: "claudey", label: "cl2", thinking: "high" }));
+  assert.equal(world.catalog.plans.at(-1)!.options.thinking, "high");
+});
+
+test("harness claude: an owner model is passed on only when Claude Code can take it (#68)", async (t) => {
+  const cases = [
+    ["anthropic/claude-haiku-5-5", "claude-haiku-5-5", "owner"],
+    ["openai/gpt-5", undefined, "host default"],
+  ] as const;
+  for (const [ownerModel, launched, source] of cases) {
+    const world = await claudeWorld(t);
+    world.child = "ready";
+    world.catalog.inheritedModel = claudeInheritedModel;
+    world.svc = new Delegation({
+      ...world.deps,
+      claudeRuntime: CLAUDE_RUNTIME,
+      ownerModel: () => ownerModel,
+    });
+    const result = expectOk(await delegate(world, { definition: "claudey", label: "cl" }));
+    const argv = world.runs[0]!.argv;
+    assert.equal(
+      argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : undefined,
+      launched,
+    );
+    assert.equal(result.model, launched);
+    assert.equal(result.modelSource, source);
+  }
 });
 
 test("a model override names cause and action when the gate is off or the pattern list excludes it", async (t) => {

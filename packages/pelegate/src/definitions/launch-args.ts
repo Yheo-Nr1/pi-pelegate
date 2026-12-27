@@ -12,6 +12,7 @@ import {
   normalizedToolNames,
   type ThinkingLevel,
 } from "./agent-definitions.ts";
+import { claudeLaunchArgs } from "./claude-launch-args.ts";
 
 export interface DefinitionLaunchInput {
   /** Assignment model, already checked against the override settings. */
@@ -30,36 +31,16 @@ export interface DefinitionLaunchInput {
   requiredTools?: readonly string[];
 }
 
-/** The pi CLI arguments one definition contributes: model, thinking, prompts, tools, skills, extensions. */
+/** The CLI arguments one definition contributes to its harness: model, thinking, prompts, tools, skills, extensions. */
 export function definitionLaunchArgs(
   definition: AgentDefinition,
   input: DefinitionLaunchInput,
 ): string[] {
   const { frontmatter } = definition;
+  if (frontmatter.harness === "claude") return claudeLaunchArgs(definition, input);
   const args: string[] = [];
   const model = input.model ?? configuredModel(frontmatter);
   if (model !== undefined) args.push("--model", model);
-  if (frontmatter.harness === "claude") {
-    // Claude Code gets the model and the body (appended to its system prompt, whatever
-    // systemPromptMode says: replacing it would drop Claude Code's own tool instructions).
-    // `claude --help` lists no file variant, so the text is inline in argv and visible in `ps`,
-    // like the inline --settings JSON. TODO(#68): tool policy, context
-    // inheritance and thinking level are not mapped yet; skills and extensions are pi concepts and
-    // rejected.
-    // TODO(#236): P2. A Claude child has no PreToolUse hook mapped to the approval records yet, so
-    // approvalTools is refused (running the tool ungated would be the silent alternative).
-    if (approvalToolNames(frontmatter).length > 0)
-      throw new Error(
-        `agent ${definition.name} field approvalTools: not supported with harness claude, which has no hook that holds a call for the owner yet. Remove approvalTools from the definition or set harness: pi.`,
-      );
-    for (const field of ["skills", "extensions"] as const)
-      if ((frontmatter[field]?.length ?? 0) > 0)
-        throw new Error(
-          `agent ${definition.name} field ${field}: not supported with harness claude. Remove ${field} from the definition or set harness: pi.`,
-        );
-    if (input.bodyPrompt) args.push("--append-system-prompt", input.bodyPrompt);
-    return args;
-  }
   // A model chosen at assignment time gets pi's default thinking for it, not the definition's.
   const thinking =
     input.thinking ?? (input.model === undefined ? configuredThinking(definition) : undefined);

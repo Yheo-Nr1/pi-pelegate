@@ -24,6 +24,23 @@ test("a definition body is joined after the preamble in one flag, never a second
   assert.ok(argv.includes("--model"));
 });
 
+test("granted tools join pelegate's own in one --allowedTools; without any, pelegate's stay", () => {
+  const allowed = (definitionArgs: string[]) => {
+    const argv = claudeArgs({ ...base, definitionArgs });
+    assert.equal(argv.filter((a) => a === "--allowedTools").length, 1);
+    return argv[argv.indexOf("--allowedTools") + 1];
+  };
+  assert.equal(allowed(["--tools", "Read", "--allowedTools", "Read"]), "mcp__pelegate__*,Read");
+  assert.equal(allowed(["--tools", ""]), "mcp__pelegate__*");
+  assert.ok(claudeArgs({ ...base, definitionArgs: ["--tools", ""] }).includes("--tools"));
+});
+
+test("a replaced system prompt still carries the preamble", () => {
+  const argv = claudeArgs({ ...base, definitionArgs: ["--system-prompt", "Only this."] });
+  assert.equal(argv[argv.indexOf("--system-prompt") + 1], "Only this.");
+  assert.deepEqual(flagValues(argv), [CLAUDE_CHILD_PREAMBLE]);
+});
+
 test("the preamble tells the child to act on owner envelopes and names the owner tools", () => {
   assert.match(CLAUDE_CHILD_PREAMBLE, /kind="request\|steer\|interrupt\|reply"/);
   assert.match(CLAUDE_CHILD_PREAMBLE, /hook feedback/);

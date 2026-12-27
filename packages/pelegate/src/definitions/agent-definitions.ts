@@ -5,6 +5,7 @@ import type {
   ApprovalExpansion,
   DefinitionFrontmatter,
   DefinitionSummary,
+  ListRemoval,
   OwnerTools,
   ResolvedDefinition,
 } from "../ports/definitions.ts";
@@ -43,7 +44,8 @@ const ARRAY_FIELDS = [
   "extensions",
   "agents",
 ] as const;
-const KNOWN_FIELDS = new Set<string>([
+/** Every frontmatter field pelegate reads. A harness decides each one (claude-launch-args.ts). */
+export const DEFINITION_FIELDS = [
   "name",
   "description",
   "model",
@@ -54,7 +56,9 @@ const KNOWN_FIELDS = new Set<string>([
   "permission",
   ...BOOLEAN_FIELDS,
   ...ARRAY_FIELDS,
-]);
+] as const;
+export type DefinitionField = (typeof DEFINITION_FIELDS)[number];
+const KNOWN_FIELDS = new Set<string>(DEFINITION_FIELDS);
 
 /** The delegation tool a definition needs in its tool policy to delegate onward. */
 export const DELEGATION_TOOL = "delegate_agent";
@@ -205,7 +209,7 @@ function applyArrayModifiers(base: readonly string[], entries: readonly string[]
   const result = plain.length > 0 || entries.length === 0 ? [...new Set(plain)] : [...base];
   for (const entry of entries) {
     if (!isArrayModifier(entry)) continue;
-    const value = entry.slice(1);
+    const value = entry.slice(1).trim();
     const index = result.indexOf(value);
     if (entry[0] === "+" && index < 0) result.push(value);
     if (entry[0] === "-" && index >= 0) result.splice(index, 1);
@@ -303,6 +307,42 @@ export function composeFrontmatter(
   }
   return effective;
 }
+
+/**
+ * The `-name` edits behind the composed `tools` and `excludeTools` lists, layer by layer. The lists
+ * alone cannot show one that matched nothing, and which names mean the same tool depends on the
+ * harness, which a later layer may still set. pi does not read this; claude-launch-args.ts does.
+ */
+export function composeRemovals(
+  base: AgentDefinition | undefined,
+  override: DefinitionFrontmatter,
+): ListRemoval[] {
+  let removals = [...(base?.removals ?? [])];
+  for (const field of ["tools", "excludeTools"] as const) {
+    if (override[field] === undefined) continue;
+    const entries = normalizedToolNames(override[field]);
+    const inherited = normalizedToolNames(base?.frontmatter[field]);
+    const plain = entries.filter((entry) => !isArrayModifier(entry));
+    const replaces = plain.length > 0 || entries.length === 0;
+    if (replaces) removals = removals.filter((removal) => removal.field !== field);
+    // Edits of the default set stay in `tools` itself.
+    else if (field === "tools" && inherited.every(isArrayModifier) && !isClosedEmpty(base))
+      continue;
+    const present = new Set(replaces ? plain : inherited);
+    for (const entry of entries.filter(isArrayModifier)) {
+      const name = entry.slice(1).trim();
+      removals = removals.filter((removal) => removal.field !== field || removal.name !== name);
+      if (entry[0] === "+") present.add(name);
+      else removals.push({ field, name, matched: present.delete(name) });
+    }
+  }
+  return removals;
+}
+
+/** `tools: []`, which grants nothing, as opposed to no `tools` field. */
+const isClosedEmpty = (definition: AgentDefinition | undefined): boolean =>
+  definition?.frontmatter.tools !== undefined &&
+  normalizedToolNames(definition.frontmatter.tools).length === 0;
 
 const approvalPolicyOf = (frontmatter: DefinitionFrontmatter): ApprovalPolicy =>
   approvalPolicy(undefined, frontmatter.approvalTools ?? []);

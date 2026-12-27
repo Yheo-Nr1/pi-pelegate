@@ -485,6 +485,49 @@ test("list resolves the harness once: absent means pi, a named harness is kept",
   assert.equal(definitions.find((d) => d.name === "cc")!.frontmatter.harness, "claude");
 });
 
+test("list warns about a claude definition that cannot launch, and plan refuses it", async (t) => {
+  const fx = await fixture(t, { requiredTools: () => ["notify_owner"] });
+  await put(fx.global, "bad.md", md("name: bad\nharness: claude\nthinking: off\ntools: [red]"));
+  await put(fx.global, "off.md", md("name: off\nharness: claude\nenabled: false\ntools: [red]"));
+  // `agents` is dropped at the depth limit, so its warning says where the launch works.
+  await put(fx.global, "nest.md", md("name: nest\nharness: claude\nagents: [bad]"));
+  await put(fx.global, "good.md", md("name: good\nharness: claude\ntools: [read, notify_owner]"));
+  const { definitions, warnings } = await fx.catalog.list(fx.dir);
+  assert.equal(definitions.length, 4, "a warning does not remove a definition");
+  assert.equal(warnings.length, 3);
+  assert.match(
+    warnings[2]!,
+    /nest\.md: agent nest field agents: .*except at delegation\.maxAgentDepth\./,
+  );
+  assert.match(warnings[0]!, /bad\.md: agent bad field thinking: .*Launching it will fail\./);
+  assert.match(warnings[1]!, /bad\.md: agent bad field tools: .*Launching it will fail\./);
+  const plan = async (name: string) =>
+    fx.catalog.plan((await fx.catalog.get(name, fx.dir))!, { cwd: fx.dir });
+  await assert.rejects(plan("bad"), /field thinking:[^]*field tools:/);
+  await assert.rejects(plan("nest"), /field agents:/);
+  const good = await plan("good");
+  assert.equal(good.args[good.args.indexOf("--tools") + 1], "Read");
+  assert.equal(good.inheritedModel?.("anthropic/claude-haiku-5-5"), "claude-haiku-5-5");
+  assert.equal(good.inheritedModel?.("openai/gpt-5"), undefined);
+});
+
+test("a tool removal holds when the harness is set in another layer", async (t) => {
+  const fx = await fixture(t);
+  const launch = async (project: string, global: string, bundled: string) => {
+    await put(fx.bundled, "h.md", md(`name: h\n${bundled}`));
+    await put(fx.global, "h.md", md(`name: h\n${global}`));
+    await put(fx.project, "h.md", md(`name: h\n${project}`));
+    return fx.catalog.plan((await fx.catalog.get("h", fx.dir))!, { cwd: fx.dir });
+  };
+  const list = "tools: [read, bash]";
+  await assert.rejects(launch("harness: claude", 'tools: ["-Bash"]', list), /grants Bash/);
+  await assert.rejects(launch('tools: ["-Bash"]', "harness: claude", list), /grants Bash/);
+  const removed = await launch("harness: claude", 'tools: ["-bash"]', list);
+  assert.equal(removed.args[removed.args.indexOf("--tools") + 1], "Read");
+  const pi = await launch("harness: pi", 'tools: ["-Bash"]', `harness: claude\n${list}`);
+  assert.match(pi.args[pi.args.indexOf("--tools") + 1]!, /^read,bash(,|$)/);
+});
+
 // -- approvalTools: ["*"] (#377) -------------------------------------------------------------------
 
 const toolsArg = (args: readonly string[]) => args[args.indexOf("--tools") + 1]!.split(",");
@@ -549,7 +592,10 @@ test('approvalTools "*": a claude agent is refused as such, also when it would g
     );
     await put(fx.global, "d.md", md('name: d\nharness: claude\napprovalTools: ["*"]'));
     const { warnings } = await fx.catalog.list(fx.dir);
-    assert.deepEqual(warnings, [], "listing tools would not help a claude agent");
+    // Told once that the field is refused, not to list tools: that would not help a claude agent.
+    assert.equal(warnings.length, 2);
+    for (const warning of warnings)
+      assert.match(warning, /field approvalTools: not supported with harness claude/);
     await assert.rejects(
       async () => fx.catalog.plan((await fx.catalog.get("c", fx.dir))!, { cwd: fx.dir }),
       /not supported with harness claude/,

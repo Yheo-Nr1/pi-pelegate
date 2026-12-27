@@ -552,13 +552,6 @@ export class Delegation implements DelegationService {
     if (badCwd) return badCwd;
     const definition = await this.#definition(request.definition, cwd, depth.value, signal);
     if (!definition.ok) return definition;
-    if (request.thinking !== undefined && definition.value.frontmatter.harness === "claude")
-      return fail(
-        "invalid_request",
-        `Thinking level ${JSON.stringify(request.thinking)} was refused: agent ${definition.value.name} runs on Claude Code, which does not take a thinking level from pelegate yet (issue #68).`,
-        "Omit `thinking`; a `model` is still passed through.",
-        { thinking: request.thinking, definition: definition.value.name },
-      );
     const files = await prepareAttachments(
       this.#d,
       REQUEST_ATTACHMENTS,
@@ -926,7 +919,9 @@ export class Delegation implements DelegationService {
     const runId = ids.uuid();
     const requestId = ids.uuid();
     const sessionId = target.mode === "fresh" ? ids.uuid() : target.session!.sessionId;
-    const ownerModel = target.mode === "fresh" ? this.#d.ownerModel?.() : undefined;
+    const inherited = target.mode === "fresh" ? this.#d.ownerModel?.() : undefined;
+    const ownerModel =
+      inherited !== undefined && plan.inheritedModel ? plan.inheritedModel(inherited) : inherited;
     const reserved: Reserved = {
       target,
       mailbox,

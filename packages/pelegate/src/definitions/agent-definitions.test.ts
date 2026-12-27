@@ -319,6 +319,14 @@ test("enabled defaults to true; summaries carry origin and model", () => {
   assert.equal("model" in summarize(withDefaults(def({ model: "  " }))), false);
 });
 
+test("a list edit ignores spaces after its sign, for every list field", () => {
+  for (const field of ["tools", "excludeTools", "skills", "extensions", "agents"] as const)
+    assert.deepEqual(merge({ [field]: ["a", "b"] }, { [field]: ["- b", "+ c"] })[field], [
+      "a",
+      "c",
+    ]);
+});
+
 test("harness accepts pi and claude and is a known field", () => {
   for (const harness of ["pi", "claude"] as const)
     validateFrontmatter({ name: "x", harness }, "/x.md");

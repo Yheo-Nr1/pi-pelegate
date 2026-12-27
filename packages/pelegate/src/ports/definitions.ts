@@ -33,6 +33,14 @@ export interface DefinitionFrontmatter {
 
 export type DefinitionOrigin = "builtin" | "global" | "project";
 
+/** One `-name` edit that an overlay made to a tool list. */
+export interface ListRemoval {
+  field: "tools" | "excludeTools";
+  name: string;
+  /** Whether the list had that exact name. */
+  matched: boolean;
+}
+
 export interface AgentDefinition {
   name: string;
   /** Absolute path of the file that defined it last (after overrides). */
@@ -40,6 +48,8 @@ export interface AgentDefinition {
   origin: DefinitionOrigin;
   frontmatter: DefinitionFrontmatter;
   body: string;
+  /** The removals behind the composed lists, for a harness that gives a tool more than one name. */
+  removals?: readonly ListRemoval[];
 }
 
 /** A compact row for `list_agents` and the roster in tool guidance. */
@@ -102,6 +112,11 @@ export interface LaunchPlan {
   approvalTools?: string[];
   /** Present when the definition's `approvalTools` held `"*"`: what it became. */
   approvalExpansion?: ApprovalExpansion;
+  /**
+   * The owner's model as the child's harness spells it, or undefined when the harness cannot run it
+   * and the child keeps its own default. Absent when the harness takes the name as it is (pi).
+   */
+  inheritedModel?(ownerModel: string): string | undefined;
   dispose(): Promise<void>;
 }
 

@@ -19,8 +19,10 @@ import type { Settings } from "../settings/schema.ts";
 import {
   approvalToolNames,
   approvalWildcardProblem,
+  asLeaf,
   bodyModeOf,
   composeFrontmatter,
+  composeRemovals,
   contextInheritance,
   definitionEnabled,
   expandApprovalTools,
@@ -30,6 +32,7 @@ import {
   validateFrontmatter,
   withDefaults,
 } from "./agent-definitions.ts";
+import { claudeDefinitionProblems, claudeInheritedModel } from "./claude-launch-args.ts";
 import { definitionLaunchArgs } from "./launch-args.ts";
 import { assertModelOverrideAllowed } from "./model-overrides.ts";
 
@@ -188,6 +191,7 @@ export function createDefinitionCatalog(options: DefinitionCatalogOptions): Defi
             base ? overrideFrontmatter : definition.frontmatter,
             definition.name,
           ),
+          removals: composeRemovals(base, overrideFrontmatter),
           body: base
             ? mergeBody(base.body, definition.body, bodyModeOf(definition.frontmatter))
             : definition.body,
@@ -224,6 +228,16 @@ export function createDefinitionCatalog(options: DefinitionCatalogOptions): Defi
     for (const definition of effective) {
       const problem = approvalWildcardProblem(definition);
       if (problem) warnings.push(`${definition.path}: ${problem} Launching it will fail.`);
+    }
+    for (const definition of effective.filter(definitionEnabled)) {
+      const problems = (judged: AgentDefinition) =>
+        claudeDefinitionProblems(judged, options.requiredTools?.(judged) ?? []);
+      // At the depth limit the agent runs as a leaf, without `agents`, and that problem is gone.
+      const always = new Set(problems(asLeaf(definition)));
+      for (const problem of problems(definition))
+        warnings.push(
+          `${definition.path}: ${problem} Launching it ${always.has(problem) ? "will fail" : "will fail, except at delegation.maxAgentDepth"}.`,
+        );
     }
     for (const definition of effective)
       for (const reference of definition.frontmatter.agents ?? [])
@@ -326,7 +340,7 @@ export function createDefinitionCatalog(options: DefinitionCatalogOptions): Defi
         ...(request.model === undefined ? {} : { model: request.model }),
         ...(request.thinking === undefined ? {} : { thinking: request.thinking }),
         ...(bodyPromptPath === undefined ? {} : { bodyPromptPath }),
-        ...(claude && body ? { bodyPrompt: body } : {}),
+        ...(claude ? { bodyPrompt: body } : {}),
         ...(contextFiles === undefined ? {} : { contextFiles }),
         skillPaths: skillRefs.map((skill) => skill.path),
         requiredTools,
@@ -335,6 +349,7 @@ export function createDefinitionCatalog(options: DefinitionCatalogOptions): Defi
         args,
         approvalTools: approvalToolNames(definition.frontmatter),
         ...(expansion === undefined ? {} : { approvalExpansion: expansion }),
+        ...(claude ? { inheritedModel: claudeInheritedModel } : {}),
         dispose,
       };
     } catch (error) {
