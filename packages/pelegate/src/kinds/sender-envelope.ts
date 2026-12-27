@@ -93,6 +93,26 @@ const TAG_LIKE = new RegExp(
   "giu",
 );
 
+const UNPRINTABLE_ANY = new RegExp(`[${UNPRINTABLE}]`, "gu");
+
+/**
+ * `text` with every `pelegate` tag made inert and its lines kept: for text of another session that
+ * is shown outside an envelope and may span lines, such as an error that quotes a child's screen.
+ */
+export function neutralizeTags(text: string): string {
+  return text.replace(TAG_LIKE, "&lt;");
+}
+
+/**
+ * `text` as part of one line that pelegate writes itself: tags are inert, and line breaks and
+ * invisible characters are numeric entities. For names, directories and other short values that
+ * another session chose. Ordinary values, quotes and `&` included, are unchanged, and applying it
+ * twice is the same as once.
+ */
+export function inlineText(text: string): string {
+  return neutralizeTags(text).replace(UNPRINTABLE_ANY, (c) => `&#${c.codePointAt(0)};`);
+}
+
 function senderAttribute(from: EnvelopeSender): string {
   switch (from.role) {
     case "owner":
@@ -110,6 +130,6 @@ function senderAttribute(from: EnvelopeSender): string {
 export function envelope(input: EnvelopeInput): string {
   const from = escapeAttribute(senderAttribute(input.from));
   const kind = escapeAttribute(input.kind);
-  const body = input.body.replace(TAG_LIKE, "&lt;");
+  const body = neutralizeTags(input.body);
   return `<pelegate from="${from}" kind="${kind}">\n${NOTICES[input.from.role]}\n${body}\n</pelegate>`;
 }

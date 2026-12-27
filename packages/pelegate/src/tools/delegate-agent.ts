@@ -2,6 +2,7 @@
 
 import { Type } from "typebox";
 import { LABEL_PATTERN } from "../kinds/patterns.ts";
+import { inlineText } from "../kinds/sender-envelope.ts";
 import type { DelegateRequest, DelegateResult } from "../ports/services.ts";
 import type { GateInput, ToolDef } from "../ports/tool.ts";
 import {
@@ -150,7 +151,7 @@ function formatDelegated(r: DelegateResult) {
     ...r.warnings.map((w) => `Warning: ${w}`),
   ];
   return {
-    text: lines.join("\n"),
+    text: lines.map(inlineText).join("\n"),
     details: {
       label: r.label,
       model: r.model,

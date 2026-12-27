@@ -26,6 +26,7 @@ import type {
 import type { ApprovalAnswerRecord, PendingApproval } from "../ports/records.ts";
 import type { TimerHandle } from "../ports/runtime.ts";
 import { APPROVAL_RECORD_RESERVE_BYTES, type Settings } from "../settings/schema.ts";
+import { neutralizeTags } from "./shared/envelope.ts";
 
 /** What the child runtime lends this class: time, ids, the record writes and the state changes. */
 export interface ApprovalHost {
@@ -94,7 +95,11 @@ const seconds = (ms: number): number => Math.round(ms / MS_PER_SECOND);
 
 const refused = (cause: string, action: string): HoldEnd => ({ kind: "refused", cause, action });
 
-const deny = (reason: string): ApprovalVerdict => ({ allow: false, reason });
+/** The reason quotes the owner's words outside an envelope, so tags in it are made inert. */
+const deny = (reason: string): ApprovalVerdict => ({
+  allow: false,
+  reason: neutralizeTags(reason),
+});
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);

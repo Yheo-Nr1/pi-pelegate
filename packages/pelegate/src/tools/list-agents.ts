@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import type { BackgroundTaskSummary } from "../ports/records.ts";
 import type { AgentListing } from "../ports/services.ts";
 import type { ToolDef, ToolResult } from "../ports/tool.ts";
+import { inlineText } from "../kinds/sender-envelope.ts";
 import { fromOutcome } from "../presentation/format.ts";
 import { approvalClause } from "../presentation/approval.ts";
 import { formatTaskIds } from "../presentation/background-tasks.ts";
@@ -114,7 +115,7 @@ function formatListing(r: AgentListing, now: number): ToolResult {
     );
   for (const w of r.warnings) lines.push(`Warning: ${w}`);
   return {
-    text: lines.join("\n"),
+    text: lines.map(inlineText).join("\n"),
     details: {
       agents: r.agents.map((a) => ({
         label: a.label,

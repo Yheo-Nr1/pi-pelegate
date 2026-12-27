@@ -1,9 +1,10 @@
 // The one shared formatter for model-visible text: service errors, Outcome mapping, and guidance
-// reused by several tools. Imports only ports and typebox, so tools, child-tools, commands and ui can
+// reused by several tools. Imports only ports, kinds and typebox, so tools, child-tools, commands and ui can
 // all share it. The sender envelope for agent-authored text is kinds/sender-envelope.ts.
 // Pattern follows herdsman's FILE_HANDOFF_GUIDANCE (agent-controller.ts), reworded for pelegate.
 
 import { Type, type TUnsafe } from "typebox";
+import { neutralizeTags } from "../kinds/sender-envelope.ts";
 import type { Outcome, ServiceError } from "../ports/services.ts";
 import type { ToolResult } from "../ports/tool.ts";
 
@@ -28,10 +29,13 @@ export const filesParameter = () =>
     }),
   );
 
-/** Error text: cause, then action, then the code. Every service failure goes through here. */
+/**
+ * Error text: cause, then action, then the code. Every service failure goes through here. A cause may
+ * quote another session (a child's startup error or screen), so tags in it are made inert.
+ */
 export function formatServiceError(error: ServiceError): ToolResult {
   return {
-    text: `${error.message}\nAction: ${error.action}\n(code: ${error.code})`,
+    text: neutralizeTags(`${error.message}\nAction: ${error.action}\n(code: ${error.code})`),
     isError: true,
     details: {
       error: {

@@ -3,6 +3,7 @@
 import { Type } from "typebox";
 import { formatTaskIds } from "../presentation/background-tasks.ts";
 import { LABEL_PATTERN } from "../kinds/patterns.ts";
+import { inlineText } from "../kinds/sender-envelope.ts";
 import type { StopResult } from "../ports/services.ts";
 import type { ToolDef } from "../ports/tool.ts";
 import { fromOutcome, invalidParameter } from "../presentation/format.ts";
@@ -59,7 +60,7 @@ function formatStopped(r: StopResult) {
     ...r.warnings.map((w) => `Warning: ${w}`),
   ];
   return {
-    text: lines.join("\n"),
+    text: lines.map(inlineText).join("\n"),
     details: {
       label: r.label,
       stopped: r.stopped,

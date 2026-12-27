@@ -58,7 +58,7 @@ import type {
 import type { MailboxId, MailboxStore } from "../ports/store.ts";
 import { peerMessage } from "../kinds/peer-message.ts";
 import type { CommonDeps } from "./shared/deps.ts";
-import { envelope } from "./shared/envelope.ts";
+import { envelope, inlineText } from "./shared/envelope.ts";
 import { isHcError, isHcUnreachableKind } from "./shared/hc-errors.ts";
 import { LifecycleGuard } from "./shared/lifecycle-guard.ts";
 import { fail, ok, type Failure } from "./shared/outcome.ts";
@@ -506,7 +506,7 @@ export class PeerServiceImpl implements PeerService {
     if (attempts < deliveryMaxAttempts) this.#scheduleRetry(run, deliveryRetryMs);
     else if (attempts === deliveryMaxAttempts)
       notifier.alert(
-        `pelegate could not deliver a message from peer "${record.fromName}" after ${attempts} tries: ${errorText(error)} It stays in the inbox and is tried again on the next inbox change or when pi restarts.`,
+        `pelegate could not deliver a message from peer "${inlineText(record.fromName)}" after ${attempts} tries: ${errorText(error)} It stays in the inbox and is tried again on the next inbox change or when pi restarts.`,
         "error",
       );
   }
@@ -634,7 +634,7 @@ export class PeerServiceImpl implements PeerService {
     );
     const disconnected = (listed.machines ?? [])
       .filter((m) => m.state !== "connected")
-      .map(({ name, state }) => ({ name, state }));
+      .map(({ name, state }) => ({ name: inlineText(name), state }));
     return ok({ all, others, disconnected });
   }
 
@@ -653,24 +653,30 @@ export class PeerServiceImpl implements PeerService {
   }
 }
 
-/** A live terminal's peer identity, or undefined when it does not carry `pelegate.peer`. */
+/**
+ * A live terminal's peer identity, or undefined when it does not carry `pelegate.peer`. The values are
+ * chosen by the other session (or its core) and every reader, the CLI included, prints them in a
+ * line of its own, so they are made inline here, once.
+ */
 export function peerInfo(terminal: HcTerminal): PeerInfo | undefined {
   if (terminal.state !== "live") return undefined;
   const sessionId = terminal.labels[LABEL_PEER];
   if (!sessionId) return undefined;
-  const slash = terminal.address.lastIndexOf("/");
+  const terminalId = inlineText(terminal.address);
+  const slash = terminalId.lastIndexOf("/");
   return {
-    sessionId,
-    name: terminal.labels[LABEL_PEER_NAME] || sessionId,
-    cwd: terminal.labels[LABEL_PEER_CWD] || terminal.cwd,
-    terminalId: terminal.address,
-    ...(slash === -1 ? {} : { machine: terminal.address.slice(0, slash) }),
+    sessionId: inlineText(sessionId),
+    name: inlineText(terminal.labels[LABEL_PEER_NAME] || sessionId),
+    cwd: inlineText(terminal.labels[LABEL_PEER_CWD] || terminal.cwd),
+    terminalId,
+    ...(slash === -1 ? {} : { machine: terminalId.slice(0, slash) }),
   };
 }
 
 /**
- * Exact session id first, then exact name; several peers with the name is ambiguous. A peer of a
- * `disconnected` machine is not in `peers`, so an unknown target may be running there.
+ * Exact session id first, then exact name, as listed or as the peer wrote it; several peers with the
+ * name is ambiguous. A peer of a `disconnected` machine is not in `peers`, so an unknown target may
+ * be running there.
  */
 export function resolvePeer(
   peers: readonly PeerInfo[],
@@ -679,12 +685,13 @@ export function resolvePeer(
 ): Outcome<PeerInfo> {
   const byId = peers.find((p) => p.sessionId === target);
   if (byId) return ok(byId);
-  const byName = peers.filter((p) => p.name === target);
+  const name = inlineText(target);
+  const byName = peers.filter((p) => p.name === name);
   if (byName.length === 1) return ok(byName[0]!);
   if (byName.length > 1)
     return fail(
       "invalid_request",
-      `${byName.length} live peers are named "${target}": ${byName
+      `${byName.length} live peers are named "${name}": ${byName
         .map(
           (p) =>
             `session ${p.sessionId} in ${p.cwd} (terminal ${p.terminalId}${p.machine === undefined ? "" : `, on machine "${p.machine}", cannot be messaged`})`,

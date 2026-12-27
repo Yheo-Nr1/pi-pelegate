@@ -1,6 +1,7 @@
 // Derived from pi-herdsman (c) 2026 Jeffrey Boadi, Apache-2.0. Modified by pelegate contributors: description ported from resume_agent; terminals replace panes; session continuation goes through DelegationService.resume.
 
 import { Type } from "typebox";
+import { inlineText } from "../kinds/sender-envelope.ts";
 import type { DelegateResult } from "../ports/services.ts";
 import type { ToolDef } from "../ports/tool.ts";
 import {
@@ -56,7 +57,7 @@ function formatResumed(r: DelegateResult) {
     ...r.warnings.map((w) => `Warning: ${w}`),
   ];
   return {
-    text: lines.join("\n"),
+    text: lines.map(inlineText).join("\n"),
     details: {
       label: r.label,
       model: r.model,
