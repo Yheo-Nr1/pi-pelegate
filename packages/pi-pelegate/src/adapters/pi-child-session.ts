@@ -521,6 +521,46 @@ export class PiChildSession implements ChildSession {
     return () => this.#contextProviders.delete(provide);
   }
 
+  /**
+   * Keeps one copy of `provide`'s message in front of the model. A run that starts without it
+   * stores it. When a compaction inside a run drops it, the next request gets it and it is stored
+   * at that turn's end. An older text of the same kind stays in history but is left out of
+   * requests. The pi handlers are added here, so a child that asks for nothing has none.
+   */
+  keepNotice(provide: () => HiddenMessage | undefined): void {
+    const stored = (notice: HiddenMessage) =>
+      this.guidanceVisible(notice.customType, notice.details.sessionId, notice.content);
+    this.#off.push(
+      this.#pi.on("before_agent_start", (_event, ctx) => {
+        if (this.#disposed) return undefined;
+        this.#ctx = ctx;
+        const notice = provide();
+        if (!notice || stored(notice)) return undefined;
+        return { message: { ...notice, display: false } };
+      }),
+      this.#pi.on("context", (event: ContextEvent, ctx) => {
+        if (this.#disposed) return undefined;
+        this.#ctx = ctx;
+        const notice = provide();
+        if (!notice) return undefined;
+        let current = false;
+        const messages = event.messages.filter((message) => {
+          const m = message as { role?: string; customType?: string; content?: unknown };
+          const { details } = message as { details?: { sessionId?: string } };
+          if (m.role !== "custom" || m.customType !== notice.customType) return true;
+          if (details?.sessionId !== notice.details.sessionId) return true;
+          const same = contentText(m.content) === notice.content;
+          current ||= same;
+          return same;
+        });
+        if (current) return messages.length === event.messages.length ? undefined : { messages };
+        if (!stored(notice)) this.sendHidden(notice);
+        messages.push({ ...notice, role: "custom", display: false, timestamp: Date.now() });
+        return { messages };
+      }),
+    );
+  }
+
   /** Stores a hidden message in the session without starting a turn. */
   sendHidden(message: HiddenMessage): void {
     this.#pi.sendMessage(
@@ -534,8 +574,11 @@ export class PiChildSession implements ChildSession {
     );
   }
 
-  /** Whether a hidden message of `customType` for `sessionId` is in the session's visible history. */
-  guidanceVisible(customType: string, sessionId: string): boolean {
+  /**
+   * Whether a hidden message of `customType` for `sessionId`, with `content` when given, is in the
+   * session's visible history.
+   */
+  guidanceVisible(customType: string, sessionId: string, content?: string): boolean {
     // pi's own projection: it drops entries a compaction summarized away and applies context edits.
     const branch = this.#ctx?.sessionManager.getBranch() ?? [];
     return buildSessionProjection(branch as SessionEntry[]).entries.some(
@@ -543,8 +586,14 @@ export class PiChildSession implements ChildSession {
         sourceEntry.type === "custom_message" &&
         sourceEntry.customType === customType &&
         (sourceEntry.details as { sessionId?: string } | undefined)?.sessionId === sessionId &&
-        messages.length > 0,
+        messages.length > 0 &&
+        (content === undefined || contentText(sourceEntry.content) === content),
     );
+  }
+
+  /** What a hidden notice to the model needs from this adapter. */
+  get notices(): this {
+    return this;
   }
 
   /** The retirement policy's view of this adapter (see the child runtime's `RetirementHost`). */

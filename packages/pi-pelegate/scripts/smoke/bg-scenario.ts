@@ -1,17 +1,18 @@
 // The pi-bg scenario's steps (design section 7), run inside runSmoke's private core once the root
-// pi is idle: the root delegates a worker, the worker starts a pi-bg task that traps TERM and ends
-// its turn, the owner's hand-back must read as not final and list the task, the root stops the
+// pi is idle: the root delegates a worker, the worker adopts one leftover process and leaves another
+// to be stopped (#58), then starts a pi-bg task that traps TERM and ends its turn, the owner's hand-back must read as not final and list the task, the root stops the
 // worker, and the task must log a clean exit and leave no process behind.
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { LEFTOVER_NOTICE_TYPE } from "../../src/adapters/pi-bg-leftovers.ts";
 import { SMOKE, SMOKE_BG } from "./config.ts";
 import type { IsolatedEnv } from "./env.ts";
 import { check, entryText, readJsonl, walk, type SessionEntry } from "./files.ts";
 import type { Hc, HcTerminal } from "./hc.ts";
 import { alive } from "./procs.ts";
-import { BG_FINAL_PREFIX, loggedPids, NOT_FINAL } from "./script-bg.ts";
+import { BG_FINAL_PREFIX, LEFTOVERS_OK, loggedPids, NOT_FINAL } from "./script-bg.ts";
 
 export interface BgContext {
   hc: Hc;
@@ -93,9 +94,26 @@ export async function runBgScenario(ctx: BgContext): Promise<void> {
   );
   log(`stop report ok: names ${taskId}, worker not killed`);
 
+  // The worker was told that unadopted leftovers are stopped, and that it may adopt them (#58).
+  const told = walk(join(iso.dirs.agentDir, "sessions"), ".jsonl")
+    .flatMap(readJsonl)
+    .some(
+      (e) =>
+        e.customType === LEFTOVER_NOTICE_TYPE && entryText(e).includes("adopt it with bg_adopt"),
+    );
+  check(told, `no session holds pelegate's ${LEFTOVER_NOTICE_TYPE} notice naming bg_adopt`);
+
   // The task ran its TERM trap.
   check(existsSync(ctx.logFile), `the task never wrote ${ctx.logFile}: its command did not start`);
   const taskLog = readFileSync(ctx.logFile, "utf8");
+
+  // The leftovers, recorded while the worker was still running: the adopted one alive (so adoption
+  // worked from a child), the unadopted one stopped by the child's default (#58).
+  check(
+    taskLog.includes(LEFTOVERS_OK),
+    `${ctx.logFile} lacks "${LEFTOVERS_OK}": the worker did not adopt one leftover and have the other stopped (this needs pi-bg 0.4.0 or later): ${taskLog}`,
+  );
+  log(`leftovers ok: adopted one kept, unadopted one stopped`);
   check(
     taskLog.includes(SMOKE_BG.cleanExit),
     `${ctx.logFile} lacks ${SMOKE_BG.cleanExit}, so the task's TERM trap did not run: ${taskLog}`,
@@ -110,7 +128,11 @@ export async function runBgScenario(ctx: BgContext): Promise<void> {
     `${ctx.logFile} does not hold the pids of the task's shell and its sleep, so their exit cannot be asserted: ${taskLog}`,
   );
   const polled = [...ctx.environs].filter(([, p]) => p.cmd.includes(SMOKE_BG.marker));
-  const taskPids = [...new Set([...logged, ...polled.map(([pid]) => pid)])];
+  // Both leftovers too: the adopted one was killed by the worker.
+  const leftovers = [...taskLog.matchAll(/^(?:adopt|leave)-pid (\d+)$/gmu)].map((m) =>
+    Number(m[1]),
+  );
+  const taskPids = [...new Set([...logged, ...leftovers, ...polled.map(([pid]) => pid)])];
   const closeBy = Date.now() + SMOKE_BG.timeouts.closeMs;
   for (;;) {
     const left = (await hc.list(true)).filter((t) => t.labels?.["pelegate.run"]);
