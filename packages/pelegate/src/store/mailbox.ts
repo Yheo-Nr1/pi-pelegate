@@ -43,6 +43,7 @@ import type {
   RecordName,
   RejectedRecord,
   Release,
+  SettleClaimHeld,
   SweepLeaseOutcome,
   StateReadOptions,
 } from "../ports/store.ts";
@@ -89,6 +90,7 @@ const STATE_FILE = "state.json";
 const STARTUP_FILE = "startup.json";
 const BOOTSTRAP_FILE = "bootstrap.json";
 const CLAIM_FILE = ".starting";
+const SETTLE_CLAIM_FILE = ".settling";
 /** A removed mailbox's directory is renamed to `<prefix><name>.<uuid>` until its files are deleted; no mailbox directory name starts with a dot. */
 const TOMBSTONE_PREFIX = ".removed.";
 /** Quarantine directory for record files `list` could not read; ignored by every listing and signature. */
@@ -440,6 +442,34 @@ export class FileMailboxStore implements MailboxStore {
     const created = this.#ensureDirectory(path);
     if (created) this.#announce(path, { kind: "created" }, performance.now());
     return this.#claimLock(path);
+  }
+
+  claimSettle(mailbox: MailboxId): Release | SettleClaimHeld {
+    const path = this.#assertManaged(mailbox);
+    // Nothing to settle, and the claim's own mkdir would bring a removed mailbox back.
+    if (!existsSync(path)) return () => {};
+    const claim = join(path, SETTLE_CLAIM_FILE);
+    try {
+      return claimProcessLock(claim, { name: "mailbox settle claim" });
+    } catch (error) {
+      // EPERM: another user's process has the holder's pid. A process exists, so it stays held.
+      const eperm =
+        error instanceof ProcessLockUnverifiableError &&
+        (error.cause as NodeJS.ErrnoException | undefined)?.code === "EPERM";
+      if (error instanceof ProcessLockOccupiedError || eperm) {
+        // The owner entry is named `<pid>-<uuid>`.
+        const pid = listNames(claim)
+          .map((name) => Number(name.split("-")[0]))
+          .find(Number.isInteger);
+        return { claim, pid };
+      }
+      if (error instanceof ProcessLockUnverifiableError)
+        throw new Error(
+          `${error.message}: the claim directory ${claim} is unreadable or damaged; delete it and the next scan settles the agent`,
+          { cause: error.cause ?? error },
+        );
+      throw error;
+    }
   }
 
   /** The startup claim of a mailbox directory that already exists. */
