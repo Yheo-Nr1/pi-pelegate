@@ -5,7 +5,7 @@ import type { BackgroundTaskSummary } from "../ports/records.ts";
 import type { AgentListing } from "../ports/services.ts";
 import type { ToolDef, ToolResult } from "../ports/tool.ts";
 import { inlineText } from "../kinds/sender-envelope.ts";
-import { fromOutcome } from "../presentation/format.ts";
+import { fromOutcome, warningLine } from "../presentation/format.ts";
 import { approvalClause } from "../presentation/approval.ts";
 import { formatTaskIds } from "../presentation/background-tasks.ts";
 import { usageClause } from "../presentation/usage.ts";
@@ -113,7 +113,7 @@ function formatListing(r: AgentListing, now: number): ToolResult {
     lines.push(
       "Model overrides are off: `model` and `thinking` cannot be passed. The user turns them on by setting delegation.allowAgentModelOverrides to true in their global (not project) pelegate settings.",
     );
-  for (const w of r.warnings) lines.push(`Warning: ${w}`);
+  lines.push(...r.warnings.map(warningLine));
   return {
     text: lines.map(inlineText).join("\n"),
     details: {

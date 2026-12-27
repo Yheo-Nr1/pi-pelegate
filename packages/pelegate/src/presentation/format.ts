@@ -48,6 +48,12 @@ export function formatServiceError(error: ServiceError): ToolResult {
   };
 }
 
+/** A `Warning:` line. Its lines are joined: a warning can quote a multi-line parse error. */
+export function warningLine(warning: string): string {
+  const lines = warning.split("\n").map((line) => line.trim());
+  return `Warning: ${lines.filter((line) => line !== "").join(" ")}`;
+}
+
 /**
  * A parameter check the schema cannot express (FM-42): names the field and the valid choices.
  * `valid` is a short description or the list of allowed values.

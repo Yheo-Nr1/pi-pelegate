@@ -337,7 +337,8 @@ export class PeerServiceImpl implements PeerService {
         });
         return;
       }
-      for (const issue of outcome.value.issues) this.#d.notifier.alert(issue, "warning");
+      for (const issue of outcome.value.issues)
+        this.#d.notifier.alert(inlineText(issue), "warning");
     } finally {
       run.gcRunning = false;
     }
@@ -456,7 +457,7 @@ export class PeerServiceImpl implements PeerService {
         run.pending.shift();
         logger.warn("peers: dropped a message addressed to another session", {
           id: record.id,
-          to: record.toSessionId,
+          to: inlineText(record.toSessionId),
         });
         void this.#mark(run, inbox, record.id);
         continue;
@@ -506,7 +507,9 @@ export class PeerServiceImpl implements PeerService {
     if (attempts < deliveryMaxAttempts) this.#scheduleRetry(run, deliveryRetryMs);
     else if (attempts === deliveryMaxAttempts)
       notifier.alert(
-        `pelegate could not deliver a message from peer "${inlineText(record.fromName)}" after ${attempts} tries: ${errorText(error)} It stays in the inbox and is tried again on the next inbox change or when pi restarts.`,
+        inlineText(
+          `pelegate could not deliver a message from peer "${record.fromName}" after ${attempts} tries: ${errorText(error)} It stays in the inbox and is tried again on the next inbox change or when pi restarts.`,
+        ),
         "error",
       );
   }
@@ -554,11 +557,14 @@ export class PeerServiceImpl implements PeerService {
   }
 
   /** The inbox could not be read: reports it once and makes the next drain list again. */
+  /** The error may quote the file, which another session wrote. */
   #unreadable(run: Run, inbox: MailboxId, error: unknown): void {
     run.rescan = true;
     this.#problem(
       run,
-      `pelegate cannot read this session's peer inbox ${inbox}: ${withoutAgentAdvice(errorText(error))} Delete the file it names; delivery resumes on the next inbox change.`,
+      inlineText(
+        `pelegate cannot read this session's peer inbox ${inbox}: ${withoutAgentAdvice(errorText(error))} Delete the file it names; delivery resumes on the next inbox change.`,
+      ),
     );
   }
 
@@ -713,7 +719,10 @@ export function resolvePeer(
   );
 }
 
-/** The notice delivered for one peer message, wrapped in the `peer:<name>` envelope (R14). */
+/**
+ * The notice delivered for one peer message, wrapped in the `peer:<name>` envelope (R14). `from` and
+ * `details` are printed beside the envelope by `pelegate watch`, so their values are inline.
+ */
 export function formatPeerNotice(record: PeerMessageRecord, wake: boolean): OwnerNotice {
   const body = [
     `Message from peer session "${record.fromName}" (session ${record.fromSessionId}, cwd ${record.fromCwd}). Peers are independent sessions, not your owner or your agents.`,
@@ -723,7 +732,7 @@ export function formatPeerNotice(record: PeerMessageRecord, wake: boolean): Owne
   ].join("\n");
   return {
     kind: "peerMessage",
-    from: record.fromName,
+    from: inlineText(record.fromName),
     wake,
     content: envelope({
       from: { role: "peer", name: record.fromName },
@@ -732,9 +741,9 @@ export function formatPeerNotice(record: PeerMessageRecord, wake: boolean): Owne
     }),
     details: {
       recordId: record.id,
-      peerSessionId: record.fromSessionId,
-      peerName: record.fromName,
-      peerCwd: record.fromCwd,
+      peerSessionId: inlineText(record.fromSessionId),
+      peerName: inlineText(record.fromName),
+      peerCwd: inlineText(record.fromCwd),
     },
   };
 }

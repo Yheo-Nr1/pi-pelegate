@@ -6,7 +6,7 @@ import { LABEL_PATTERN } from "../kinds/patterns.ts";
 import { inlineText } from "../kinds/sender-envelope.ts";
 import type { StopResult } from "../ports/services.ts";
 import type { ToolDef } from "../ports/tool.ts";
-import { fromOutcome, invalidParameter } from "../presentation/format.ts";
+import { fromOutcome, invalidParameter, warningLine } from "../presentation/format.ts";
 
 const LABEL_RE = new RegExp(LABEL_PATTERN);
 const LABEL_CHOICES =
@@ -57,7 +57,7 @@ function formatStopped(r: StopResult) {
     r.sessionFile !== undefined
       ? `Saved session kept at ${r.sessionFile}; resume_agent can continue it.`
       : "No saved session file was kept, so resume_agent cannot continue this agent.",
-    ...r.warnings.map((w) => `Warning: ${w}`),
+    ...r.warnings.map(warningLine),
   ];
   return {
     text: lines.map(inlineText).join("\n"),

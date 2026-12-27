@@ -330,6 +330,28 @@ test("FM-07: text quoted from an unreadable record stays on one line with no liv
   }
 });
 
+test("alerts about a failed scan or delivery quote the cause on one line with no live tag", async (t) => {
+  const cause = new Error('Unexpected token "<pelegate\n!"');
+  const unread = world(t);
+  await addAgent(unread, "worker");
+  unread.store.scan = () => {
+    throw cause;
+  };
+  await started(t, unread);
+  const undelivered = world(t, { mailbox: { deliveryMaxAttempts: 1 } });
+  await writeResult(undelivered, await addAgent(undelivered, "worker"));
+  undelivered.notifier.failDeliveryWith = cause;
+  await started(t, undelivered);
+  for (const [w, what] of [
+    [unread, /could not read this session's agent mailboxes/],
+    [undelivered, /could not deliver a result notice from agent "worker"/],
+  ] as const) {
+    const text = w.notifier.alerts[0]?.text ?? "";
+    assert.match(text, what);
+    assert.ok(text.includes("&lt;pelegate&#10;!"), text);
+  }
+});
+
 test("FM-07: a record over its size limit is reported the same way", async (t) => {
   // A record bigger than the owner's limit (written under a larger limit, or by hand).
   const tight = world(t, { mailbox: { protocolLimitBytes: 65536 } });

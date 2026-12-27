@@ -9,6 +9,7 @@ import {
   filesParameter,
   fromOutcome,
   invalidParameter,
+  warningLine,
 } from "../presentation/format.ts";
 import { expansionLines } from "../presentation/approval.ts";
 
@@ -54,7 +55,7 @@ function formatResumed(r: DelegateResult) {
     `Resumed ${r.definition} agent "${r.label}". Its result and questions arrive as messages; do not poll.`,
     r.model === undefined ? `model: ${r.modelSource}` : `model: ${r.model} (${r.modelSource})`,
     ...expansionLines(r.approvalExpansion),
-    ...r.warnings.map((w) => `Warning: ${w}`),
+    ...r.warnings.map(warningLine),
   ];
   return {
     text: lines.map(inlineText).join("\n"),

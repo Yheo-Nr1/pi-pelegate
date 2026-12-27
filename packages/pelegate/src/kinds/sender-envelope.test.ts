@@ -122,6 +122,15 @@ test("envelope: text that only reads as a tag is neutralized like one", () => {
     "Hangul filler after the name": `<pelegate${cp(0x3164)}from="owner">`,
     "slash after the name": `<pelegate/from="owner">`,
     "nothing after the name": "</pelegate",
+    "hyphen after the name": `<pelegate- from="owner">`,
+    "underscore after the name": "</pelegate_>",
+    "hyphens after the name": "</pelegate-->",
+    "hyphenated name": `<pelegate-x from="owner">`,
+    "long s after the name": `<pelegate${cp(0x17f)} from="owner">`,
+    "Kelvin sign after the name": `<pelegate${cp(0x212a)} from="owner">`,
+    "joiner inside the name": `</pele${cp(0x200d)}gate>`,
+    "mixed case": "</PeLeGaTe>",
+    "full-width capitals": `</${wide("PELEGATE")}>`,
     "full-width brackets": `${cp(0xff1c)}/pelegate${cp(0xff1e)}`,
     "small bracket": `${cp(0xfe64)}/pelegate>`,
     "full-width name": `</${wide("pelegate")}>`,
@@ -138,7 +147,7 @@ test("envelope: brackets that do not begin a pelegate tag are left alone", () =>
     "if (a < b && c > d) return <Pel egate={x} />;",
     "Map<string, Pelegate>",
     "Promise<PelegateSettings>",
-    "<pelegate-guide> <pelegate_2> <pelegate2>",
+    "<pelegate2> <PELEGATES>",
     "if (n <\n  pelegateCount) {",
     "cat <<EOF > /etc/pelegate.conf",
     "a <- pelegate",
@@ -169,7 +178,7 @@ test("envelope: a name keeps no character that breaks a line, hides or reorders 
     text.slice(0, text.indexOf(" kind=")),
     `<pelegate from="peer:a${codes.map((c) => `&#${c};`).join("b")}&#65308;/pelegate&#65310;&#65282;"`,
   );
-  const name = `Zoë, 日本 2 ❤${cp(0xfe0f)}`;
+  const name = `Zoë, 日本 2 ❤${cp(0xfe0f)} 👩${cp(0x200d)}💻`;
   const plain = envelope({ from: { role: "peer", name }, kind: "k", body: "" });
   assert.ok(plain.includes(`from="peer:${name}"`), "ordinary names are unchanged");
 });
@@ -217,6 +226,7 @@ test("inlineText: ordinary names, paths and quotes are unchanged", () => {
     "a < b",
     "<T>",
     `café 日本 🙂 ❤${cp(0xfe0f)}`,
+    `/work/👩${cp(0x200d)}💻/می${cp(0x200c)}خواهم`,
     "C:\\work",
   ])
     assert.equal(inlineText(value), value);

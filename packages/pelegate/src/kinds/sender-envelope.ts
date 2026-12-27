@@ -67,10 +67,10 @@ const ATTRIBUTE_ESCAPES: Record<string, string> = {
 /** Characters that show nothing: control, format (zero-width, bidirectional), fillers, Braille blank. */
 const INVISIBLE = String.raw`\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u{2800}`;
 
-// What a value on one line may not hold: invisible characters and line or paragraph separators. The two
-// selectors that only pick the text or emoji form of the character before them stay, because ordinary
-// names with emoji hold them.
-const UNPRINTABLE = String.raw`(?![\u{fe0e}\u{fe0f}])[${INVISIBLE}\p{Zl}\p{Zp}]`;
+// What a value on one line may not hold: invisible characters and line or paragraph separators. Four
+// that ordinary names need stay: the two joiners (emoji sequences, Persian and Indic spelling) and the
+// two selectors that pick the text or emoji form of a character. TAG_LIKE still sees through them.
+const UNPRINTABLE = String.raw`(?![\u{200c}\u{200d}\u{fe0e}\u{fe0f}])[${INVISIBLE}\p{Zl}\p{Zp}]`;
 
 // The wide and small forms of < > and " are escaped too: they read as the character they stand for.
 const ATTRIBUTE_UNSAFE = new RegExp(
@@ -83,8 +83,11 @@ const escapeAttribute = (value: string): string =>
 
 // What reads as the start of a `pelegate` tag: a bracket (also in its wide or small form), then any
 // run of space, slashes, backslashes and characters that show nothing, then the name in any case,
-// with ASCII or full-width letters and such characters between them. An ASCII letter, digit, `_` or `-`
-// right after the name makes it another name (`Promise<PelegateSettings>`), which is left alone.
+// with ASCII or full-width letters and such characters between them. Only an ASCII letter or digit
+// right after the name makes it another name (`Promise<PelegateSettings>`), which is left alone;
+// `<pelegate-x from="owner">` still reads as an envelope.
+// - Case is spelled out, not left to the `i` flag, under which `[a-z]` also matches a long s and a
+//   Kelvin sign.
 // - Accepted limit: look-alikes are not chased beyond the forms listed here. Letters of other alphabets
 //   (a Cyrillic e), mathematical letters, other bracket and slash symbols (angle quotes, CJK brackets,
 //   set minus) and combining marks pass. There is no closed list of them, and what they form is not
@@ -93,11 +96,13 @@ const escapeAttribute = (value: string): string =>
 //   run stops at the next bracket.
 const WIDE_OFFSET = 0xfee0; // pelegate-protocol: Unicode distance from an ASCII letter to its full-width form
 const NAME = [..."pelegate"]
-  .map((c) => `[${c}${String.fromCodePoint(c.codePointAt(0)! + WIDE_OFFSET)}]`)
+  .map((c) => [c, c.toUpperCase()])
+  .map((cases) => cases.flatMap((c) => [c, String.fromCodePoint(c.codePointAt(0)! + WIDE_OFFSET)]))
+  .map((forms) => `[${forms.join("")}]`)
   .join(`[${INVISIBLE}]*`);
 const TAG_LIKE = new RegExp(
-  String.raw`[<\u{ff1c}\u{fe64}](?=[\s\\/\u{ff0f}\u{ff3c}\u{fe68}\u{2044}\u{2215}${INVISIBLE}]*${NAME}(?![a-z\d_-]))`,
-  "giu",
+  String.raw`[<\u{ff1c}\u{fe64}](?=[\s\\/\u{ff0f}\u{ff3c}\u{fe68}\u{2044}\u{2215}${INVISIBLE}]*${NAME}(?![A-Za-z\d]))`,
+  "gu",
 );
 
 const UNPRINTABLE_ANY = new RegExp(UNPRINTABLE, "gu");
@@ -113,8 +118,8 @@ export function neutralizeTags(text: string): string {
 /**
  * `text` as part of one line that pelegate writes itself: tags are inert, and line breaks and
  * invisible characters are numeric entities. For names, directories and other short values that
- * another session chose. Ordinary values, quotes and `&` included, are unchanged, and applying it
- * twice is the same as once.
+ * another session chose. Quotes, `&` and the joiners in emoji and Persian or Indic names are kept, and
+ * applying it twice is the same as once.
  */
 export function inlineText(text: string): string {
   return neutralizeTags(text).replace(UNPRINTABLE_ANY, (c) => `&#${c.codePointAt(0)};`);

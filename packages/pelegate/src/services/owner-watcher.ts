@@ -267,7 +267,9 @@ export class OwnerWatcher implements Lifecycle {
       // The subscriptions stay; the next notice or reconcile scan retries.
       logger.error("owner watcher: first scan failed", { error: errorText(error) });
       this.#deps.notifier.alert(
-        `pelegate could not read this session's agent mailboxes: ${errorText(error)} Fix the problem named above; ${this.#resumes()}`,
+        inlineText(
+          `pelegate could not read this session's agent mailboxes: ${errorText(error)} Fix the problem named above; ${this.#resumes()}`,
+        ),
         "error",
       );
     }
@@ -730,7 +732,9 @@ export class OwnerWatcher implements Lifecycle {
     if (attempts < deliveryMaxAttempts) this.#scheduleRetry(run);
     else if (attempts === deliveryMaxAttempts) {
       notifier.alert(
-        `pelegate could not deliver a ${notice.kind} notice from agent "${notice.from ?? "?"}" after ${attempts} tries: ${errorText(error)} It stays queued; it is tried again at every reconcile scan (journal.reconcileMs), on the next change to that agent's mailbox or when pi restarts, and list_agents shows the agent's state meanwhile.`,
+        inlineText(
+          `pelegate could not deliver a ${notice.kind} notice from agent "${notice.from ?? "?"}" after ${attempts} tries: ${errorText(error)} It stays queued; it is tried again at every reconcile scan (journal.reconcileMs), on the next change to that agent's mailbox or when pi restarts, and list_agents shows the agent's state meanwhile.`,
+        ),
         "error",
       );
     }
