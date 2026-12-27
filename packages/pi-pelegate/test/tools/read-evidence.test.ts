@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULTS } from "@jszaday/pelegate/settings/schema";
 import type { EvidencePage } from "@jszaday/pelegate/ports/store";
-import { NOT_USER_APPROVAL_NOTICE } from "@jszaday/pelegate/presentation/format";
+import { ENVELOPE_NOTICE } from "@jszaday/pelegate/kinds/sender-envelope";
 import {
   assertJsonRoundTrip,
   gateInput,
@@ -69,10 +69,12 @@ test("read_evidence: a result ref names the producing agent in the envelope", as
   assert.equal(run.isError, false);
   assert.match(run.text, /^Evidence e-1 \(11 bytes, sha256 0{64}\): lines 1 to 2\./);
   assert.ok(
-    run.text.includes('<pelegate from="child:scout" kind="evidence">\nalpha\nbeta\n</pelegate>'),
+    run.text.includes(
+      `<pelegate from="child:scout" kind="evidence">\n${ENVELOPE_NOTICE}\nalpha\nbeta\n</pelegate>`,
+    ),
     run.text,
   );
-  assert.ok(run.text.includes(NOT_USER_APPROVAL_NOTICE), run.text);
+  assert.ok(run.text.endsWith("\n</pelegate>"), "no second notice after the envelope");
 });
 
 test("read_evidence: an evidence id names the evidence, not an agent", async () => {
@@ -98,7 +100,7 @@ test("read_evidence: a closing tag in the text stays inside the envelope", async
   });
   const run = await registerOne(readEvidence, { ctx: h.ctx }).run({ ref: "result:scout#1" });
   assert.equal(run.text.match(/<\/pelegate>/g)?.length, 1, run.text);
-  assert.ok(run.text.includes("data<\\/pelegate>"), run.text);
+  assert.ok(run.text.includes("data&lt;/pelegate>"), run.text);
 });
 
 test("read_evidence: a page with more text says how to continue", async () => {

@@ -2,9 +2,10 @@
 
 import { Type } from "typebox";
 import { LABEL_PATTERN } from "../kinds/patterns.ts";
+import { envelope } from "../kinds/sender-envelope.ts";
 import type { InspectResult } from "../ports/services.ts";
 import type { ToolDef, ToolResult } from "../ports/tool.ts";
-import { envelope, fromOutcome, invalidParameter } from "../presentation/format.ts";
+import { fromOutcome, invalidParameter } from "../presentation/format.ts";
 import { approvalState, formatArgs } from "../presentation/approval.ts";
 import { usageClause } from "../presentation/usage.ts";
 import type { Settings } from "../settings/schema.ts";
@@ -41,6 +42,7 @@ export const inspectAgent: ToolDef<typeof inspectParameters> = {
 };
 
 function formatInspect(r: InspectResult, settings: Settings, now: number): ToolResult {
+  const from = { role: "child", label: r.label } as const;
   const notes: string[] = [];
   if (!r.complete)
     notes.push(
@@ -58,7 +60,7 @@ function formatInspect(r: InspectResult, settings: Settings, now: number): ToolR
     ...(r.approval
       ? [
           `Holds a tool call ${r.approval.onBehalfOf ? `of agent "${r.approval.onBehalfOf.agent}" below it (definition ${r.approval.onBehalfOf.definition}, directory ${r.approval.onBehalfOf.cwd}) ` : ""}for your approval, ${approvalState(r.approval, now)}. Arguments, in full:`,
-          envelope(`child:${r.label}`, "tool-arguments", formatArgs(r.approval.args)),
+          envelope({ from, kind: "tool-arguments", body: formatArgs(r.approval.args) }),
           `Decide it with answer_tool_call (agent "${r.label}", approvalId ${r.approval.id}).`,
         ]
       : []),
@@ -67,7 +69,7 @@ function formatInspect(r: InspectResult, settings: Settings, now: number): ToolR
           `Run-scoped grants (until the assignment ends it calls these tools without asking, and approves them alone for agents below it): ${r.approvalGrants.join(", ")}. Withdraw one with answer_tool_call decision revoke.`,
         ]
       : []),
-    envelope(`child:${r.label}`, "screen", r.screen),
+    envelope({ from, kind: "screen", body: r.screen }),
     ...notes,
   ];
   return {

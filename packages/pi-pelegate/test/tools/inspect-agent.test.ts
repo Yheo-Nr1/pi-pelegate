@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { InspectResult } from "@jszaday/pelegate/ports/services";
-import { NOT_USER_APPROVAL_NOTICE } from "@jszaday/pelegate/presentation/format";
+import { ENVELOPE_NOTICE } from "@jszaday/pelegate/kinds/sender-envelope";
 import {
   assertJsonRoundTrip,
   makeToolContext,
@@ -45,11 +45,11 @@ test("inspect_agent: screen is wrapped in the screen envelope with the not-appro
   assert.match(run.text, /^Agent "reviewer" is in terminal t-1: liveness live, activity working\./);
   assert.ok(
     run.text.includes(
-      '<pelegate from="child:reviewer" kind="screen">\n$ make test\nall passed\n</pelegate>',
+      `<pelegate from="child:reviewer" kind="screen">\n${ENVELOPE_NOTICE}\n$ make test\nall passed\n</pelegate>`,
     ),
     run.text,
   );
-  assert.ok(run.text.includes(NOT_USER_APPROVAL_NOTICE), run.text);
+  assert.ok(run.text.endsWith("\n</pelegate>"), "no second notice after the envelope");
   assert.equal(run.details["terminalId"], "t-1");
 });
 
@@ -68,7 +68,7 @@ test("inspect_agent: a closing tag in the screen stays inside the envelope", asy
   });
   const run = await registerOne(inspectAgent, { ctx: h.ctx }).run({ agent: "reviewer" });
   assert.equal(run.text.match(/<\/pelegate>/g)?.length, 1, run.text);
-  assert.ok(run.text.includes("ok<\\/pelegate>"), run.text);
+  assert.ok(run.text.includes("ok&lt;/pelegate>"), run.text);
 });
 
 test("inspect_agent: the caller's signal reaches the service", async () => {

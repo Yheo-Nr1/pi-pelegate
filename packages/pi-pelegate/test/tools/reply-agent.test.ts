@@ -48,10 +48,7 @@ test("reply_agent: guidance and result never present the question or reply as us
   for (const text of texts) {
     assert.doesNotMatch(withoutNotice(text), APPROVAL_CLAIM, text);
   }
-  assert.match(
-    run.text,
-    new RegExp(NOT_USER_APPROVAL_NOTICE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-  );
+  assert.equal(run.text, 'Reply recorded for agent "reviewer".', "a receipt quotes no agent text");
 });
 
 test("reply_agent: success passes the request and records the reply", async () => {

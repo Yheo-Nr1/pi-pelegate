@@ -21,7 +21,7 @@ import { serializeSettings } from "../../src/settings/resolve.ts";
 import type { Settings } from "../../src/settings/schema.ts";
 import { ChildRuntime, type ChildRuntimeDeps } from "../../src/services/child-runtime.ts";
 import { agentLabels } from "../../src/services/shared/hc-labels.ts";
-import { ENVELOPE_NOTICE } from "../../src/services/shared/envelope.ts";
+import { OWNER_ENVELOPE_NOTICE } from "../../src/services/shared/envelope.ts";
 
 export const RUN = "11111111-1111-4111-8111-111111111111";
 export const LABEL = "worker";
@@ -273,7 +273,10 @@ export const ready = (s: ChildStartup): string => {
 };
 
 export function assertEnvelope(text: string, kind: string): void {
-  assert.ok(text.startsWith(`<pelegate from="owner" kind="${kind}">\n${ENVELOPE_NOTICE}\n`), text);
+  assert.ok(
+    text.startsWith(`<pelegate from="owner" kind="${kind}">\n${OWNER_ENVELOPE_NOTICE}\n`),
+    text,
+  );
   assert.ok(text.endsWith("\n</pelegate>"));
   assert.equal(text.match(/<\/pelegate>/gi)?.length, 1, "exactly one closing tag");
   assert.equal(text.match(/<pelegate/gi)?.length, 1, "exactly one opening tag");

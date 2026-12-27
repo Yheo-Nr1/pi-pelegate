@@ -95,8 +95,8 @@ function selfLine(label: string, depth: number | undefined): string {
 
 /**
  * The exact text a child injects for an owner record (amendments R14, FM-04): the shared sender
- * envelope with its notice that this is not user approval, around the record text and a one-line
- * list of its attachments. The body is neutralized by the envelope, so a hostile text cannot close
+ * envelope with its notice that this is the assignment and not user approval, around the record text
+ * and a one-line list of its attachments. The body is neutralized by the envelope, so a hostile text cannot close
  * it or claim the user's authority outside it.
  */
 export function injectedText(record: OwnerToChildRecord, depth?: number): string {

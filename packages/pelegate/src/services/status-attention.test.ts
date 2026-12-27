@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { blockedNotice, healthNotice, spendNotice } from "./status-attention.ts";
+import { PELEGATE_ENVELOPE_NOTICE } from "./shared/envelope.ts";
+import {
+  blockedNotice,
+  healthNotice,
+  holderLossNotice,
+  recoveryNotice,
+  spendNotice,
+} from "./status-attention.ts";
 
 // herdsman #1285: the last allowed reminder (nextMs Infinity) says so and where the state stays visible.
 const LAST = /last reminder for this condition[\s\S]*list_agents/;
@@ -35,4 +42,15 @@ test("the last health alert's details carry no nextReminderMs; earlier ones do",
   assert.equal(details(60_000).nextReminderMs, 60_000);
   assert.ok(!Object.hasOwn(details(Infinity), "nextReminderMs"));
   assert.ok(!JSON.stringify(details(Infinity)).includes("nextReminderMs"));
+});
+
+test("a notice about several agents comes from pelegate, never from an owner", () => {
+  const agents = [{ label: "a", definition: "scout" }];
+  for (const notice of [holderLossNotice(agents, ["holder_lost"], 5), recoveryNotice(agents, 5)])
+    assert.ok(
+      notice.content.startsWith(
+        `<pelegate from="pelegate" kind="attention">\n${PELEGATE_ENVELOPE_NOTICE}\n`,
+      ),
+      notice.content,
+    );
 });

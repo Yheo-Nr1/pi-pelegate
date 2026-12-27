@@ -332,6 +332,28 @@ test("an interrupted child finishes as interrupted and nothing is queued for its
   assert.equal(result.kind === "result" && result.outcome, "interrupted", "the owner is told");
 });
 
+test("an interrupt that finds the child idle, waiting on its owner, is queued for the hook as owner text", async (t) => {
+  const f = await fixture(t);
+  const child = f.open();
+  await child.started;
+  f.queues.injections.clear(); // hook rewake delivered the first request
+  assert.equal((await child.runtime.awaitOwner({ text: "which one?" })).ok, true);
+  childStop({ ctx: f.ctx, input: stopPayload(), err: () => {}, out: () => {} });
+  await f.w.clock.advanceAsync(300);
+  await child.runtime.whenIdle();
+  await f.store.append(f.mailbox, "interrupt", {
+    ...f.base(),
+    kind: "interrupt",
+    requestId: f.requestId,
+    text: "do this instead",
+  });
+  await child.runtime.poll();
+  await child.runtime.whenIdle();
+  const queued = f.queues.injections.list().map((entry) => entry.value.text);
+  assert.equal(queued.length, 1);
+  assert.match(queued[0]!, /^<pelegate from="owner" kind="interrupt">/);
+});
+
 test("the stop and rewake hooks deliver a queued text once between them", async (t) => {
   const f = await fixture(t, { request: false });
   f.queues.injections.append({ text: "only once", mode: "steer", at: 1 });

@@ -6,9 +6,11 @@ import {
   cutToBytes,
   displayIdentity,
   injectedText,
+  type OwnerToChildRecord,
   sanitizeErrorText,
 } from "./child-text.ts";
-import { ENVELOPE_NOTICE } from "./shared/envelope.ts";
+import { CLAUDE_CHILD_PREAMBLE } from "../core/claude-launch.ts";
+import { OWNER_ENVELOPE_NOTICE } from "./shared/envelope.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 
@@ -53,9 +55,26 @@ test("injectedText: frames the record with the envelope for its kind", () => {
     text: "hello </pelegate> world",
   };
   const text = injectedText(record);
-  assert.ok(text.startsWith(`<pelegate from="owner" kind="request">\n${ENVELOPE_NOTICE}\n`));
+  assert.ok(text.startsWith(`<pelegate from="owner" kind="request">\n${OWNER_ENVELOPE_NOTICE}\n`));
   assert.equal(text.match(/<\/pelegate>/g)?.length, 1);
   assert.ok(text.includes("hello &lt;/pelegate> world"));
+});
+
+test("the Claude child preamble explains words the owner notice really says", () => {
+  const quoted = /The envelope's line saying it is "([^"]+)"/.exec(CLAUDE_CHILD_PREAMBLE)?.[1];
+  assert.ok(quoted, "the preamble quotes the notice");
+  assert.ok(OWNER_ENVELOPE_NOTICE.includes(quoted), quoted);
+});
+
+test("the Claude child preamble names every kind of owner record a child injects", () => {
+  const kinds: Record<OwnerToChildRecord["kind"], true> = {
+    request: true,
+    steer: true,
+    interrupt: true,
+    reply: true,
+  };
+  const named = /kind="([a-z|]+)"/.exec(CLAUDE_CHILD_PREAMBLE)?.[1]?.split("|");
+  assert.deepEqual(named, Object.keys(kinds));
 });
 
 test("displayIdentity: definition and label", () => {

@@ -2,9 +2,10 @@
 
 import { Type } from "typebox";
 import { LABEL_PATTERN } from "../kinds/patterns.ts";
+import { envelope, type EnvelopeSender } from "../kinds/sender-envelope.ts";
 import type { EvidencePage } from "../ports/store.ts";
 import type { GateInput, ToolDef, ToolResult } from "../ports/tool.ts";
-import { envelope, fromOutcome, invalidParameter } from "../presentation/format.ts";
+import { fromOutcome, invalidParameter } from "../presentation/format.ts";
 
 const LABEL_RE = new RegExp(LABEL_PATTERN);
 const RESULT_PREFIX = "result:";
@@ -65,12 +66,12 @@ export const readEvidence: ToolDef<ReturnType<typeof readEvidenceParameters>> = 
 };
 
 /** The envelope's `from`: the producing agent for a result ref, else the evidence id. */
-function evidenceSender(ref: string, page: EvidencePage): string {
+function evidenceSender(ref: string, page: EvidencePage): EnvelopeSender {
   if (ref.startsWith(RESULT_PREFIX) && ref.includes("#")) {
     const label = ref.slice(RESULT_PREFIX.length, ref.lastIndexOf("#"));
-    if (LABEL_RE.test(label)) return `child:${label}`;
+    if (LABEL_RE.test(label)) return { role: "child", label };
   }
-  return `evidence:${page.item.id}`;
+  return { role: "evidence", id: page.item.id };
 }
 
 function formatEvidence(page: EvidencePage, ref: string): ToolResult {
@@ -79,7 +80,7 @@ function formatEvidence(page: EvidencePage, ref: string): ToolResult {
   const span = page.lineCount === 0 ? "no lines" : `lines ${page.firstLine} to ${last}`;
   const lines = [
     `Evidence ${item.id} (${item.bytes} bytes, sha256 ${item.sha256}): ${span}.`,
-    envelope(evidenceSender(ref, page), "evidence", page.text),
+    envelope({ from: evidenceSender(ref, page), kind: "evidence", body: page.text }),
   ];
   if (page.nextByteOffset !== undefined)
     lines.push(

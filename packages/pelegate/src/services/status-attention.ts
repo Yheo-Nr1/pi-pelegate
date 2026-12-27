@@ -29,7 +29,7 @@ function notice(
     ...(label !== undefined ? { from: label } : {}),
     wake,
     content: envelope({
-      from: label === undefined ? { role: "owner" } : { role: "child", label },
+      from: label === undefined ? { role: "pelegate" } : { role: "child", label },
       kind: "attention",
       body: lines.join("\n"),
     }),
