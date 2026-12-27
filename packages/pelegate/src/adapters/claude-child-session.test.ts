@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { FakeClock } from "../../test/support/fake-clock.ts";
 import { CapturingLogger } from "../../test/support/service-harness.ts";
 import type { SettledInfo } from "../ports/runtime.ts";
+import { blockStopOnInjections } from "../cli/child-hook.ts";
 import { ClaudeChildSession } from "./claude-child-session.ts";
 import { openClaudeQueues } from "./claude-queue.ts";
 
@@ -73,12 +74,17 @@ test("events arriving before a listener subscribes are kept for it", (t) => {
   assert.deepEqual(texts, ["early"]);
 });
 
-test("open() empties stale injections but keeps settles for delivery", (t) => {
+test("open() keeps unread injections, and settles for delivery", (t) => {
   const { session, queues, clock } = make(t);
-  queues.injections.append({ text: "stale", mode: "prompt", at: 1 });
-  queues.settled.append({ sessionId: "old", stopHookActive: false, at: 1, finalText: "gap" });
+  queues.injections.append({ text: "unread", mode: "prompt", at: 1 });
+  queues.settled.append({
+    sessionId: "old",
+    stopHookActive: false,
+    at: 1,
+    finalText: "gap",
+  });
   session.open();
-  assert.equal(queues.injections.list().length, 0);
+  assert.equal(queues.injections.list().length, 1);
   assert.equal(queues.settled.list().length, 1, "a Stop written while the server was down stays");
   const texts: (string | undefined)[] = [];
   session.onSettled((info) => texts.push(info.finalText));
@@ -165,26 +171,173 @@ test("abort survives a throwing listener and still reaches the others", (t) => {
   assert.equal(logger.at("error").length, 1);
 });
 
-test("after abort a prompt cannot be delivered, with cause and action; a steer still queues", (t) => {
+test("after abort the continuation is queued like any other text", (t) => {
   const { session, queues } = make(t);
   session.sendUserMessage("work", "prompt");
   session.abort();
-  assert.throws(
-    () => session.sendUserMessage("continue", "prompt"),
-    /nothing can wake it.*Action:/,
-  );
-  assert.equal(queues.injections.list().length, 1);
-  session.sendUserMessage("steer", "steer");
-  assert.equal(queues.injections.list().length, 2);
+  session.sendUserMessage("continue", "prompt");
+  assert.deepEqual(queuedTexts(queues), ["work", "continue"]);
+  assert.equal(session.isIdle(), false);
 });
 
-test("a real settle after abort lets prompts queue again", (t) => {
+test("abort records the interrupted turn as ended; idle, it records nothing", (t) => {
+  const { queues, clock, logger } = make(t);
+  let running = false;
+  let ended = 0;
+  const session = new ClaudeChildSession({
+    sessionId: "sid",
+    queues,
+    clock,
+    logger,
+    turnRunning: () => running,
+    endTurn: () => {
+      ended++;
+      running = false;
+    },
+  });
+  session.abort();
+  assert.equal(ended, 0);
+  running = true;
+  session.abort();
+  assert.equal(ended, 1);
+  assert.equal(session.isIdle(), true);
+});
+
+test("a turn end that cannot be recorded is warned about and does not stop the abort", (t) => {
+  const { queues, clock, logger } = make(t);
+  const session = new ClaudeChildSession({
+    sessionId: "sid",
+    queues,
+    clock,
+    logger,
+    endTurn: () => {
+      throw new Error("disk full");
+    },
+  });
+  const seen: SettledInfo[] = [];
+  session.onSettled((info) => seen.push(info));
+  session.sendUserMessage("work", "prompt");
+  session.abort();
+  assert.deepEqual(seen, [{ aborted: true }]);
+  assert.match(logger.at("warn")[0]!.message, /could not record .* Action:/);
+});
+
+test("open() with takeOver calls it in place of emptying the injections", (t) => {
+  const { queues, clock, logger } = make(t);
+  let taken = 0;
+  const session = new ClaudeChildSession({
+    sessionId: "sid",
+    queues,
+    clock,
+    logger,
+    takeOver: () => taken++,
+  });
+  t.after(() => session.dispose());
+  queues.injections.append({ text: "kept", mode: "prompt", at: 1 });
+  session.open();
+  session.open();
+  assert.equal(taken, 1);
+  assert.equal(queues.injections.list().length, 1);
+});
+
+test("settledAt is the recorded turn end; an interrupt has none", (t) => {
   const { session, queues, clock } = make(t);
   session.open();
   session.onSettled(() => {});
-  session.abort();
-  queues.settled.append({ sessionId: "sid", stopHookActive: false, at: 1, finalText: "r" });
+  assert.equal(session.settledAt(), undefined);
+  queues.settled.append({
+    sessionId: "sid",
+    stopHookActive: false,
+    at: 7,
+    finalText: "a",
+  });
   clock.advance(250);
-  session.sendUserMessage("again", "prompt");
-  assert.equal(queues.injections.list().length, 1);
+  assert.equal(session.settledAt(), 7);
+  session.sendUserMessage("more", "prompt");
+  session.abort();
+  assert.equal(session.settledAt(), undefined);
+  queues.settled.append({
+    sessionId: "sid",
+    stopHookActive: false,
+    at: 9,
+    finalText: "b",
+  });
+  clock.advance(250);
+  assert.equal(session.settledAt(), 9);
+});
+
+const queuedTexts = (queues: ReturnType<typeof make>["queues"]) =>
+  queues.injections.list().map((e) => e.value.text);
+
+test("a record already queued is not queued again, also by a later server", (t) => {
+  const { session, queues, clock, logger } = make(t);
+  session.sendUserMessage("request text", "prompt", "record-1");
+  session.sendUserMessage("request text", "prompt", "record-1");
+  const restarted = new ClaudeChildSession({ sessionId: "sid", queues, clock, logger });
+  restarted.sendUserMessage("request text", "prompt", "record-1");
+  assert.deepEqual(queuedTexts(queues), ["request text"]);
+  assert.equal(restarted.isIdle(), false);
+});
+
+test("two records with the same text are both queued, while queued or in flight", (t) => {
+  const { session, queues } = make(t);
+  session.sendUserMessage("run the tests again", "steer", "record-1");
+  session.sendUserMessage("run the tests again", "steer", "record-2");
+  assert.equal(queuedTexts(queues).length, 2);
+  blockStopOnInjections({
+    source: queues.injections,
+    deliveryId: "abc",
+    at: 1,
+    recordTurnEnded: () => {},
+    out: () => {},
+    err: () => {},
+  });
+  session.sendUserMessage("run the tests again", "steer", "record-3");
+  session.sendUserMessage("run the tests again", "steer", "record-1");
+  assert.deepEqual(queuedTexts(queues), ["run the tests again"], "record-1 is still in flight");
+});
+
+test(
+  "an entry that cannot be read does not suppress a record",
+  { skip: process.getuid?.() === 0 ? "root ignores file modes" : false },
+  (t) => {
+    const { session, queues } = make(t);
+    const name = queues.injections.append({ text: "OTHER", mode: "steer", at: 1 });
+    const path = join(queues.injections.directory, name);
+    chmodSync(path, 0);
+    session.sendUserMessage("kept", "steer", "record-1");
+    chmodSync(path, 0o600);
+    assert.deepEqual(queuedTexts(queues), ["OTHER", "kept"]);
+  },
+);
+
+test("an entry without a record id never suppresses another", (t) => {
+  const { session, queues } = make(t);
+  session.sendUserMessage("same", "prompt");
+  session.sendUserMessage("same", "prompt");
+  session.sendUserMessage("same", "prompt", "record-1");
+  assert.equal(queuedTexts(queues).length, 3);
+});
+
+test("a turn the hooks report makes the session busy, and abort closes it once", (t) => {
+  const { queues, clock, logger } = make(t);
+  let running = false;
+  const session = new ClaudeChildSession({
+    sessionId: "sid",
+    queues,
+    clock,
+    logger,
+    turnRunning: () => running,
+    endTurn: () => (running = false),
+  });
+  const settles: boolean[] = [];
+  session.onSettled((info) => settles.push(info.aborted));
+  session.abort();
+  assert.deepEqual(settles, [], "control: idle, so nothing to abort");
+  running = true;
+  assert.equal(session.isIdle(), false);
+  session.abort();
+  session.abort();
+  assert.deepEqual(settles, [true]);
+  assert.equal(session.isIdle(), true);
 });

@@ -68,6 +68,23 @@ async function put(root: string, file: string, text: string): Promise<string> {
 
 const md = (frontmatter: string, body = "") => `---\n${frontmatter}\n---\n${body}`;
 
+test("list warns when tools: [] or noTools takes a listed agents delegation away", async (t) => {
+  const fx = await fixture(t);
+  for (const [name, fields] of [
+    ["closed", "tools: []"],
+    ["off", "noTools: true"],
+    ["chosen", "tools: []\nexcludeTools: [delegate_agent]"],
+    ["kept", "tools: [read]"],
+    ["regranted", "noTools: true\ntools: [delegate_agent]"],
+  ])
+    await put(fx.global, `${name}.md`, md(`name: ${name}\nagents: [kept]\n${fields}`));
+  const { warnings } = await fx.catalog.list(fx.dir);
+  assert.deepEqual(
+    warnings.flatMap((w) => /agent (\w+) lists agents, but/.exec(w)?.[1] ?? []).sort(),
+    ["closed", "off"],
+  );
+});
+
 test("the bundled catalog is exactly one neutral generalist that inherits pi's defaults", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pelegate-def-test-"));
   const catalog = createDefinitionCatalog({
@@ -489,22 +506,22 @@ test("list warns about a claude definition that cannot launch, and plan refuses 
   const fx = await fixture(t, { requiredTools: () => ["notify_owner"] });
   await put(fx.global, "bad.md", md("name: bad\nharness: claude\nthinking: off\ntools: [red]"));
   await put(fx.global, "off.md", md("name: off\nharness: claude\nenabled: false\ntools: [red]"));
-  // `agents` is dropped at the depth limit, so its warning says where the launch works.
-  await put(fx.global, "nest.md", md("name: nest\nharness: claude\nagents: [bad]"));
+  // delegate_agent is dropped at the depth limit, so its warning says where the launch works.
+  await put(fx.global, "nest.md", md("name: nest\nharness: claude\ntools: [delegate_agent]"));
   await put(fx.global, "good.md", md("name: good\nharness: claude\ntools: [read, notify_owner]"));
   const { definitions, warnings } = await fx.catalog.list(fx.dir);
   assert.equal(definitions.length, 4, "a warning does not remove a definition");
   assert.equal(warnings.length, 3);
   assert.match(
     warnings[2]!,
-    /nest\.md: agent nest field agents: .*except at delegation\.maxAgentDepth\./,
+    /nest\.md: agent nest field tools: .*except at delegation\.maxAgentDepth\./,
   );
   assert.match(warnings[0]!, /bad\.md: agent bad field thinking: .*Launching it will fail\./);
   assert.match(warnings[1]!, /bad\.md: agent bad field tools: .*Launching it will fail\./);
   const plan = async (name: string) =>
     fx.catalog.plan((await fx.catalog.get(name, fx.dir))!, { cwd: fx.dir });
   await assert.rejects(plan("bad"), /field thinking:[^]*field tools:/);
-  await assert.rejects(plan("nest"), /field agents:/);
+  await assert.rejects(plan("nest"), /field tools:.*may not delegate/);
   const good = await plan("good");
   assert.equal(good.args[good.args.indexOf("--tools") + 1], "Read");
   assert.equal(good.inheritedModel?.("anthropic/claude-haiku-5-5"), "claude-haiku-5-5");
