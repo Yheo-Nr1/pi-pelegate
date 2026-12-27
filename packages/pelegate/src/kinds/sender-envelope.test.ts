@@ -163,10 +163,10 @@ test("envelope: brackets that do not begin a pelegate tag are left alone", () =>
     );
 });
 
-test("envelope: a name keeps no character that breaks a line, hides or reorders text", () => {
+test("envelope: a name escapes characters that break a line, hide or reorder text", () => {
   const codes = [
     0x0b, 0x0c, 0x85, 0x200b, 0x2028, 0x2029, 0x202e, 0x2066, 0xfeff, 0xe0041, 0x34f, 0x115f,
-    0x3164, 0x2800, 0xe0100,
+    0x3164, 0x2800,
   ];
   const wideTag = `${cp(0xff1c)}/pelegate${cp(0xff1e)}${cp(0xff02)}`;
   const text = envelope({
@@ -230,6 +230,16 @@ test("inlineText: ordinary names, paths and quotes are unchanged", () => {
     "C:\\work",
   ])
     assert.equal(inlineText(value), value);
+});
+
+test("inlineText and sender attributes preserve Unicode selectors and flag tags", () => {
+  const name = `葛${cp(0xe0100)}ᠠ${cp(0x180b)}🏴${cp(0xe0067)}${cp(0xe0062)}${cp(0xe0065)}${cp(0xe006e)}${cp(0xe0067)}${cp(0xe007f)}`;
+  assert.equal(inlineText(name), name);
+  assert.ok(
+    envelope({ from: { role: "peer", name }, kind: "message", body: "hello" }).startsWith(
+      `<pelegate from="peer:${name}"`,
+    ),
+  );
 });
 
 test("neutralizeTags: tags are inert and the lines are kept", () => {

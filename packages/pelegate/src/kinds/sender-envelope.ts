@@ -67,19 +67,23 @@ const ATTRIBUTE_ESCAPES: Record<string, string> = {
 /** Characters that show nothing: control, format (zero-width, bidirectional), fillers, Braille blank. */
 const INVISIBLE = String.raw`\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u{2800}`;
 
-// What a value on one line may not hold: invisible characters and line or paragraph separators. Four
-// that ordinary names need stay: the two joiners (emoji sequences, Persian and Indic spelling) and the
-// two selectors that pick the text or emoji form of a character. TAG_LIKE still sees through them.
-const UNPRINTABLE = String.raw`(?![\u{200c}\u{200d}\u{fe0e}\u{fe0f}])[${INVISIBLE}\p{Zl}\p{Zp}]`;
+// Preserve the invisible code points ordinary names use, plus complete subdivision flag sequences.
+// TAG_LIKE still sees through these sequences before deciding whether a body opens an envelope.
+const PRESERVED_INVISIBLE = String.raw`[\u{200c}\u{200d}\u{fe0e}\u{fe0f}\u{180b}-\u{180d}\u{180f}\u{e0100}-\u{e01ef}]|\u{1f3f4}[\u{e0020}-\u{e007e}]+\u{e007f}`;
+const UNPRINTABLE = String.raw`[${INVISIBLE}\p{Zl}\p{Zp}]`;
 
 // The wide and small forms of < > and " are escaped too: they read as the character they stand for.
 const ATTRIBUTE_UNSAFE = new RegExp(
-  String.raw`[&<>"'\u{ff1c}\u{fe64}\u{ff1e}\u{fe65}\u{ff02}]|${UNPRINTABLE}`,
+  String.raw`(${PRESERVED_INVISIBLE})|[&<>"'\u{ff1c}\u{fe64}\u{ff1e}\u{fe65}\u{ff02}]|${UNPRINTABLE}`,
   "gu",
 );
 
 const escapeAttribute = (value: string): string =>
-  value.replace(ATTRIBUTE_UNSAFE, (c) => ATTRIBUTE_ESCAPES[c] ?? `&#${c.codePointAt(0)};`);
+  value.replace(
+    ATTRIBUTE_UNSAFE,
+    (c, preserved: string | undefined) =>
+      preserved ?? ATTRIBUTE_ESCAPES[c] ?? `&#${c.codePointAt(0)};`,
+  );
 
 // What reads as the start of a `pelegate` tag: a bracket (also in its wide or small form), then any
 // run of space, slashes, backslashes and characters that show nothing, then the name in any case,
@@ -105,7 +109,7 @@ const TAG_LIKE = new RegExp(
   "gu",
 );
 
-const UNPRINTABLE_ANY = new RegExp(UNPRINTABLE, "gu");
+const UNPRINTABLE_ANY = new RegExp(String.raw`(${PRESERVED_INVISIBLE})|${UNPRINTABLE}`, "gu");
 
 /**
  * `text` with every `pelegate` tag made inert and its lines kept: for text of another session that
@@ -122,7 +126,10 @@ export function neutralizeTags(text: string): string {
  * applying it twice is the same as once.
  */
 export function inlineText(text: string): string {
-  return neutralizeTags(text).replace(UNPRINTABLE_ANY, (c) => `&#${c.codePointAt(0)};`);
+  return neutralizeTags(text).replace(
+    UNPRINTABLE_ANY,
+    (c, preserved: string | undefined) => preserved ?? `&#${c.codePointAt(0)};`,
+  );
 }
 
 function senderAttribute(from: EnvelopeSender): string {
