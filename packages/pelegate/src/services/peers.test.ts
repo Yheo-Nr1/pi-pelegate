@@ -352,6 +352,33 @@ test("machines that are not connected are named, and a core that lists none is a
   assert.deepEqual(expectOk(await alice.svc.list()), { peers: [], disconnected: [] });
 });
 
+test("an unknown peer may be on a machine that is not connected, and the error names it (#378)", async (t) => {
+  const p = peersWorld(t);
+  const alice = await p.session(ALICE, "alice");
+  p.w.hc.setMachine("laptop", "connected");
+  p.w.hc.setMachine("server", "unreachable");
+  const error = expectFailure(await alice.svc.message({ peer: "bob", message: "x" }), "not_found");
+  assert.match(error.message, /may be running on a machine that is not connected/);
+  assert.match(error.message, /: "server" \(unreachable\)\.$/);
+  assert.doesNotMatch(error.message, /no other peer sessions are running/);
+  assert.match(error.action, /runs on another machine cannot be messaged/);
+});
+
+test("an unknown peer with every machine connected gets the plain not-found error (#378)", async (t) => {
+  const p = peersWorld(t);
+  const alice = await p.session(ALICE, "alice");
+  p.w.hc.setMachine("laptop", "connected");
+  const error = expectFailure(await alice.svc.message({ peer: "bob", message: "x" }), "not_found");
+  assert.equal(
+    error.message,
+    'No live peer has session id or name "bob"; no other peer sessions are running.',
+  );
+  assert.equal(
+    error.action,
+    "Call list_peers again and use an exact session id or name from it; a peer that ended cannot be messaged.",
+  );
+});
+
 test("a session also reached through machines is listed once, by its direct address (#378)", async (t) => {
   const p = peersWorld(t);
   const alice = await p.session(ALICE, "alice");

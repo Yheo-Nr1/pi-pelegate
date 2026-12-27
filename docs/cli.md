@@ -67,7 +67,7 @@ Environment: `PELEGATE_CLI_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `PELEGATE_CLI_
 
 #### `pelegate message [--text] [--] <peer> <text...>`
 
-Send \<text> to \<peer>, given by session id or unique name. The words after the peer are joined with single spaces and are never read as options; use `--` before the peer to pass a peer or text that starts with a dash. Delivery is to the peer's inbox: the peer sees it when it next checks or wakes.
+Send \<text> to \<peer>, given by session id or unique name. The words after the peer are joined with single spaces and are never read as options; use `--` before the peer to pass a peer or text that starts with a dash. A peer listed with a machine runs elsewhere and cannot be messaged: the command refuses it and sends nothing. For any other peer, delivery is to its inbox, and it sees the message when it next checks or wakes.
 
 Options:
 

@@ -227,7 +227,7 @@ export class PeerServiceImpl implements PeerService {
 
       const peers = await this.#livePeers(signal);
       if (!peers.ok) return peers;
-      const resolved = resolvePeer(peers.value.others, target);
+      const resolved = resolvePeer(peers.value.others, target, peers.value.disconnected);
       if (!resolved.ok) return resolved;
       const peer = resolved.value;
       if (peer.machine !== undefined)
@@ -668,8 +668,15 @@ export function peerInfo(terminal: HcTerminal): PeerInfo | undefined {
   };
 }
 
-/** Exact session id first, then exact name; several peers with the name is ambiguous. */
-export function resolvePeer(peers: readonly PeerInfo[], target: string): Outcome<PeerInfo> {
+/**
+ * Exact session id first, then exact name; several peers with the name is ambiguous. A peer of a
+ * `disconnected` machine is not in `peers`, so an unknown target may be running there.
+ */
+export function resolvePeer(
+  peers: readonly PeerInfo[],
+  target: string,
+  disconnected: readonly HcMachine[],
+): Outcome<PeerInfo> {
   const byId = peers.find((p) => p.sessionId === target);
   if (byId) return ok(byId);
   const byName = peers.filter((p) => p.name === target);
@@ -685,6 +692,12 @@ export function resolvePeer(peers: readonly PeerInfo[], target: string): Outcome
         .join("; ")}.`,
       "Call message_peer again with the session id of the peer you mean.",
       { candidates: byName.map((p) => p.sessionId) },
+    );
+  if (disconnected.length > 0)
+    return fail(
+      "not_found",
+      `No listed peer has session id or name "${target}". It may be running on a machine that is not connected, whose peers are not listed: ${disconnected.map((m) => `"${m.name}" (${m.state})`).join(", ")}.`,
+      "Call list_peers again and use an exact session id or name from it; a peer that ended or runs on another machine cannot be messaged.",
     );
   return fail(
     "not_found",

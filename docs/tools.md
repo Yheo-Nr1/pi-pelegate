@@ -187,7 +187,7 @@ Parameters:
 
 Result: a confirmation naming the peer, and that any answer arrives as a message; the session id and record id are in the structured details. Delivery is at least once and deduplicated by record id.
 
-Failure cases: an empty `peer` or `message`, this session's own id, or a name shared by several live peers, in which case the candidates are listed (`invalid_request`); a peer listed with a machine (`invalid_request`, nothing is written: the message could not reach it; #22 tracks messages between machines, and a second core on this machine counts as one); a message over `peers.messageMaxBytes` (`too_large`); an unknown peer (`not_found`); peers off, outside `hc`, or in a delegated agent (`peers_unavailable`, top-level only as for `list_peers`); `hc` not running (`hc_unavailable`); a failed inbox write (`io`).
+Failure cases: an empty `peer` or `message`, this session's own id, or a name shared by several live peers, in which case the candidates are listed (`invalid_request`); a peer listed with a machine (`invalid_request`, nothing is written: the message could not reach it; #22 tracks messages between machines, and a second core on this machine counts as one); a message over `peers.messageMaxBytes` (`too_large`); an unknown peer (`not_found`; the error names any machine that is not connected, because the peer may be running there); peers off, outside `hc`, or in a delegated agent (`peers_unavailable`, top-level only as for `list_peers`); `hc` not running (`hc_unavailable`); a failed inbox write (`io`).
 
 ## Child tools
 
