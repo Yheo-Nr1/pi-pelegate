@@ -102,6 +102,11 @@ export interface LaunchPlan {
   approvalTools?: string[];
   /** Present when the definition's `approvalTools` held `"*"`: what it became. */
   approvalExpansion?: ApprovalExpansion;
+  /**
+   * The owner's model as the child's harness spells it, or undefined when the harness cannot run it
+   * and the child keeps its own default. Absent when the harness takes the name as it is (pi).
+   */
+  inheritedModel?(ownerModel: string): string | undefined;
   dispose(): Promise<void>;
 }
 

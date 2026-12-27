@@ -19,6 +19,7 @@ import type { Settings } from "../settings/schema.ts";
 import {
   approvalToolNames,
   approvalWildcardProblem,
+  asLeaf,
   bodyModeOf,
   composeFrontmatter,
   contextInheritance,
@@ -30,6 +31,7 @@ import {
   validateFrontmatter,
   withDefaults,
 } from "./agent-definitions.ts";
+import { claudeDefinitionProblems, claudeInheritedModel } from "./claude-launch-args.ts";
 import { definitionLaunchArgs } from "./launch-args.ts";
 import { assertModelOverrideAllowed } from "./model-overrides.ts";
 
@@ -225,6 +227,12 @@ export function createDefinitionCatalog(options: DefinitionCatalogOptions): Defi
       const problem = approvalWildcardProblem(definition);
       if (problem) warnings.push(`${definition.path}: ${problem} Launching it will fail.`);
     }
+    for (const definition of effective.filter(definitionEnabled)) {
+      // Judged as a leaf: whether `agents` applies depends on the depth, known only at launch.
+      const leaf = asLeaf(definition);
+      for (const problem of claudeDefinitionProblems(leaf, options.requiredTools?.(leaf) ?? []))
+        warnings.push(`${definition.path}: ${problem} Launching it will fail.`);
+    }
     for (const definition of effective)
       for (const reference of definition.frontmatter.agents ?? [])
         if (!names.has(reference))
@@ -335,6 +343,7 @@ export function createDefinitionCatalog(options: DefinitionCatalogOptions): Defi
         args,
         approvalTools: approvalToolNames(definition.frontmatter),
         ...(expansion === undefined ? {} : { approvalExpansion: expansion }),
+        ...(claude ? { inheritedModel: claudeInheritedModel } : {}),
         dispose,
       };
     } catch (error) {

@@ -84,12 +84,17 @@ function withPreamble(definitionArgs: readonly string[]): string[] {
 export function claudeArgs(input: {
   sessionId: string;
   paths: ClaudeRuntimePaths;
-  /** Added as `--model` unless the definition args already carry one. */
+  /** Added as `--model` unless the definition args already carry one; in Claude Code's spelling. */
   ownerModel?: string;
   definitionArgs: readonly string[];
   extraArgs: readonly string[];
 }): string[] {
-  const modelFromPlan = input.definitionArgs.includes("--model");
+  const definitionArgs = [...input.definitionArgs];
+  const modelFromPlan = definitionArgs.includes("--model");
+  // One --allowedTools, joined, as for the prompt flag above. pelegate's own tools come first and
+  // are there whatever the definition grants.
+  const at = definitionArgs.indexOf("--allowedTools");
+  const [, ...granted] = at < 0 ? [] : definitionArgs.splice(at, 2); // pelegate-protocol: a flag and its value
   return [
     "--session-id",
     input.sessionId,
@@ -99,9 +104,9 @@ export function claudeArgs(input: {
     JSON.stringify(claudeMcpConfig(input.paths)),
     "--strict-mcp-config",
     "--allowedTools",
-    "mcp__pelegate__*",
+    ["mcp__pelegate__*", ...granted].join(","),
     ...(modelFromPlan || input.ownerModel === undefined ? [] : ["--model", input.ownerModel]),
-    ...withPreamble(input.definitionArgs),
+    ...withPreamble(definitionArgs),
     ...input.extraArgs,
   ];
 }

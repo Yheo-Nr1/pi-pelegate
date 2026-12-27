@@ -43,7 +43,8 @@ const ARRAY_FIELDS = [
   "extensions",
   "agents",
 ] as const;
-const KNOWN_FIELDS = new Set<string>([
+/** Every frontmatter field pelegate reads. A harness decides each one (claude-launch-args.ts). */
+export const DEFINITION_FIELDS = [
   "name",
   "description",
   "model",
@@ -54,7 +55,9 @@ const KNOWN_FIELDS = new Set<string>([
   "permission",
   ...BOOLEAN_FIELDS,
   ...ARRAY_FIELDS,
-]);
+] as const;
+export type DefinitionField = (typeof DEFINITION_FIELDS)[number];
+const KNOWN_FIELDS = new Set<string>(DEFINITION_FIELDS);
 
 /** The delegation tool a definition needs in its tool policy to delegate onward. */
 export const DELEGATION_TOOL = "delegate_agent";

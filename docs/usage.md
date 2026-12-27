@@ -83,6 +83,40 @@ approvalTools: ["*", "-write"]
 
 The bundled `generalist` sets only `inheritProjectContext` and `inheritSkills`, because pelegate's loader otherwise defaults to no context files (`--no-context-files`) and no skills (`--no-skills`). It sets no `tools`, `noExtensions`, `noSkills` or `extensions`, so the child gets pi's default tools and discovers the user's extensions. Every other field is documented in `packages/pelegate/src/definitions/agent-definitions.ts`. Earlier versions bundled `implementer`, `researcher`, `reviewer`, `scout`, `ship` and `validator`; recreate any you used as your own definitions.
 
+### Claude Code definitions
+
+A definition with `harness: claude` runs Claude Code (experimental). Each field below either applies or is refused with a message naming the field, the cause and the fix. `list_agents` shows the same message as a warning. A field you leave out keeps Claude Code's own default, which differs from pi's: a Claude child then has its default tools, loads its `CLAUDE.md` files and finds your skills.
+
+```markdown
+---
+name: claude-reviewer
+description: Reads a repository and reports; cannot change it.
+harness: claude
+model: haiku
+thinking: low
+tools: [read, grep, find]
+---
+```
+
+| Field                                                                                              | With `harness: claude`                                                                                                                                                                       |
+| -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`                                                                                            | A Claude Code alias (`haiku`), a full id (`claude-haiku-5-5`), or pi's form (`anthropic/claude-haiku-5-5`, passed without the prefix). Another provider, or pi's `:high` ending, is refused. |
+| `thinking`                                                                                         | `low`, `medium`, `high`, `xhigh` and `max` become `--effort`. `off` (or `false`) and `minimal` are refused: Claude Code has no such level.                                                   |
+| `tools` (names)                                                                                    | The child has exactly these built-in tools, and they run without asking. `tools: []` leaves only pelegate's own.                                                                             |
+| `tools` (only `-name` entries), `excludeTools`                                                     | Removed from Claude Code's default set, or from the list.                                                                                                                                    |
+| `tools` (only `+name` entries)                                                                     | Refused, except with `noTools`: Claude Code cannot add one tool to its default set.                                                                                                          |
+| `noTools`, `noBuiltinTools`                                                                        | No built-in tools. `noBuiltinTools` beside a granted tool is refused as a contradiction.                                                                                                     |
+| `systemPromptMode`                                                                                 | `append` adds the body to Claude Code's system prompt; `replace` puts the body in its place and needs a body. pelegate's short preamble is sent either way.                                  |
+| `noSkills: true`, `inheritSkills: false`                                                           | Turn off skills and slash commands.                                                                                                                                                          |
+| `inheritGlobalContext`, `inheritAncestorContext`, `inheritProjectContext`                          | `true` is Claude Code's behavior. `false` is refused, because pelegate cannot turn those files off yet.                                                                                      |
+| `skills`, `extensions`, `noExtensions: true`, `permission`, `approvalTools` (#236), `agents` (#76) | Refused. At the depth limit `agents` is dropped, as for pi.                                                                                                                                  |
+| `name`, `description`, `enabled`, `bodyMode`                                                       | The same as for pi.                                                                                                                                                                          |
+
+- **Tool names.** Use pi's names (`read`, `bash`, `edit`, `write`, `grep`, `find`) or Claude Code's (`Read`, `WebFetch`), spelled exactly. `find` is `Glob`; `ls` has no counterpart. Excluding `bash` also removes `PowerShell` and `Monitor`, which run commands too, and excluding `edit` also removes `NotebookEdit`. An unknown name, a wildcard or a rule such as `Bash(git log)` is refused. So is a tool that waits for a person, such as `AskUserQuestion`.
+- **A listed tool runs unasked.** `tools: [bash]` lets the child run any command, as it does under pi. Nobody answers prompts in a child, so a call that would still ask, for example because of an `ask` rule in your Claude Code settings, is denied and the child can report it. Your `deny` rules still apply.
+- **Without a `tools` list, your Claude Code settings decide.** A child that reaches a permission prompt waits there until someone answers it with `hc attach`. List the tools to avoid that.
+- **`launch.extraArgs` comes last** and can override these flags. The environment variable `CLAUDE_CODE_EFFORT_LEVEL`, if you pass it on, outranks `thinking`.
+
 ## Migrating from pi-herdsman
 
 pelegate keeps herdsman's delegation and messaging model but not its supervision features. The differences you will meet:
