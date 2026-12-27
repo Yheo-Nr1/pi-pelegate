@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import { LABEL_PATTERN } from "../kinds/patterns.ts";
+import { inlineText } from "../kinds/sender-envelope.ts";
 import type { ApprovalReceipt } from "../ports/services.ts";
 import type { ToolDef } from "../ports/tool.ts";
 import {
@@ -96,7 +97,7 @@ function formatAnswered(r: ApprovalReceipt) {
     `Recorded as the decision of owner agent ${r.decidedBy}; the agent is told so. ${NOT_USER_APPROVAL_NOTICE}`,
   ];
   return {
-    text: lines.join("\n"),
+    text: lines.map(inlineText).join("\n"),
     details: {
       label: r.label,
       recordId: r.recordId,

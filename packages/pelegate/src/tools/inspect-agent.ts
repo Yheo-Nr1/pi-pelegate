@@ -2,7 +2,7 @@
 
 import { Type } from "typebox";
 import { LABEL_PATTERN } from "../kinds/patterns.ts";
-import { envelope } from "../kinds/sender-envelope.ts";
+import { envelope, inlineText } from "../kinds/sender-envelope.ts";
 import type { InspectResult } from "../ports/services.ts";
 import type { ToolDef, ToolResult } from "../ports/tool.ts";
 import { fromOutcome, invalidParameter } from "../presentation/format.ts";
@@ -55,18 +55,22 @@ function formatInspect(r: InspectResult, settings: Settings, now: number): ToolR
   const lines = [
     `Agent "${r.label}" is in terminal ${r.terminalId}: liveness ${r.liveness}, activity ${r.activity}${usageClause(r)}.`,
     ...(r.foreground
-      ? [`Foreground process: ${r.foreground.name} (pid ${r.foreground.pid}).`]
+      ? [inlineText(`Foreground process: ${r.foreground.name} (pid ${r.foreground.pid}).`)]
       : []),
     ...(r.approval
       ? [
-          `Holds a tool call ${r.approval.onBehalfOf ? `of agent "${r.approval.onBehalfOf.agent}" below it (definition ${r.approval.onBehalfOf.definition}, directory ${r.approval.onBehalfOf.cwd}) ` : ""}for your approval, ${approvalState(r.approval, now)}. Arguments, in full:`,
+          inlineText(
+            `Holds a tool call ${r.approval.onBehalfOf ? `of agent "${r.approval.onBehalfOf.agent}" below it (definition ${r.approval.onBehalfOf.definition}, directory ${r.approval.onBehalfOf.cwd}) ` : ""}for your approval, ${approvalState(r.approval, now)}. Arguments, in full:`,
+          ),
           envelope({ from, kind: "tool-arguments", body: formatArgs(r.approval.args) }),
           `Decide it with answer_tool_call (agent "${r.label}", approvalId ${r.approval.id}).`,
         ]
       : []),
     ...(r.approvalGrants && r.approvalGrants.length > 0
       ? [
-          `Run-scoped grants (until the assignment ends it calls these tools without asking, and approves them alone for agents below it): ${r.approvalGrants.join(", ")}. Withdraw one with answer_tool_call decision revoke.`,
+          inlineText(
+            `Run-scoped grants (until the assignment ends it calls these tools without asking, and approves them alone for agents below it): ${r.approvalGrants.join(", ")}. Withdraw one with answer_tool_call decision revoke.`,
+          ),
         ]
       : []),
     envelope({ from, kind: "screen", body: r.screen }),

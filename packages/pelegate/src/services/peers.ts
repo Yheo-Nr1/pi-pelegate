@@ -58,7 +58,7 @@ import type {
 import type { MailboxId, MailboxStore } from "../ports/store.ts";
 import { peerMessage } from "../kinds/peer-message.ts";
 import type { CommonDeps } from "./shared/deps.ts";
-import { envelope } from "./shared/envelope.ts";
+import { envelope, inlineText } from "./shared/envelope.ts";
 import { isHcError, isHcUnreachableKind } from "./shared/hc-errors.ts";
 import { LifecycleGuard } from "./shared/lifecycle-guard.ts";
 import { fail, ok, type Failure } from "./shared/outcome.ts";
@@ -337,7 +337,8 @@ export class PeerServiceImpl implements PeerService {
         });
         return;
       }
-      for (const issue of outcome.value.issues) this.#d.notifier.alert(issue, "warning");
+      for (const issue of outcome.value.issues)
+        this.#d.notifier.alert(inlineText(issue), "warning");
     } finally {
       run.gcRunning = false;
     }
@@ -456,7 +457,7 @@ export class PeerServiceImpl implements PeerService {
         run.pending.shift();
         logger.warn("peers: dropped a message addressed to another session", {
           id: record.id,
-          to: record.toSessionId,
+          to: inlineText(record.toSessionId),
         });
         void this.#mark(run, inbox, record.id);
         continue;
@@ -506,7 +507,9 @@ export class PeerServiceImpl implements PeerService {
     if (attempts < deliveryMaxAttempts) this.#scheduleRetry(run, deliveryRetryMs);
     else if (attempts === deliveryMaxAttempts)
       notifier.alert(
-        `pelegate could not deliver a message from peer "${record.fromName}" after ${attempts} tries: ${errorText(error)} It stays in the inbox and is tried again on the next inbox change or when pi restarts.`,
+        inlineText(
+          `pelegate could not deliver a message from peer "${record.fromName}" after ${attempts} tries: ${errorText(error)} It stays in the inbox and is tried again on the next inbox change or when pi restarts.`,
+        ),
         "error",
       );
   }
@@ -554,11 +557,14 @@ export class PeerServiceImpl implements PeerService {
   }
 
   /** The inbox could not be read: reports it once and makes the next drain list again. */
+  /** The error may quote the file, which another session wrote. */
   #unreadable(run: Run, inbox: MailboxId, error: unknown): void {
     run.rescan = true;
     this.#problem(
       run,
-      `pelegate cannot read this session's peer inbox ${inbox}: ${withoutAgentAdvice(errorText(error))} Delete the file it names; delivery resumes on the next inbox change.`,
+      inlineText(
+        `pelegate cannot read this session's peer inbox ${inbox}: ${withoutAgentAdvice(errorText(error))} Delete the file it names; delivery resumes on the next inbox change.`,
+      ),
     );
   }
 
@@ -634,7 +640,7 @@ export class PeerServiceImpl implements PeerService {
     );
     const disconnected = (listed.machines ?? [])
       .filter((m) => m.state !== "connected")
-      .map(({ name, state }) => ({ name, state }));
+      .map(({ name, state }) => ({ name: inlineText(name), state }));
     return ok({ all, others, disconnected });
   }
 
@@ -653,24 +659,30 @@ export class PeerServiceImpl implements PeerService {
   }
 }
 
-/** A live terminal's peer identity, or undefined when it does not carry `pelegate.peer`. */
+/**
+ * A live terminal's peer identity, or undefined when it does not carry `pelegate.peer`. The values are
+ * chosen by the other session (or its core) and every reader, the CLI included, prints them in a
+ * line of its own, so they are made inline here, once.
+ */
 export function peerInfo(terminal: HcTerminal): PeerInfo | undefined {
   if (terminal.state !== "live") return undefined;
   const sessionId = terminal.labels[LABEL_PEER];
   if (!sessionId) return undefined;
-  const slash = terminal.address.lastIndexOf("/");
+  const terminalId = inlineText(terminal.address);
+  const slash = terminalId.lastIndexOf("/");
   return {
-    sessionId,
-    name: terminal.labels[LABEL_PEER_NAME] || sessionId,
-    cwd: terminal.labels[LABEL_PEER_CWD] || terminal.cwd,
-    terminalId: terminal.address,
-    ...(slash === -1 ? {} : { machine: terminal.address.slice(0, slash) }),
+    sessionId: inlineText(sessionId),
+    name: inlineText(terminal.labels[LABEL_PEER_NAME] || sessionId),
+    cwd: inlineText(terminal.labels[LABEL_PEER_CWD] || terminal.cwd),
+    terminalId,
+    ...(slash === -1 ? {} : { machine: terminalId.slice(0, slash) }),
   };
 }
 
 /**
- * Exact session id first, then exact name; several peers with the name is ambiguous. A peer of a
- * `disconnected` machine is not in `peers`, so an unknown target may be running there.
+ * Exact session id first, then exact name, as listed or as the peer wrote it; several peers with the
+ * name is ambiguous. A peer of a `disconnected` machine is not in `peers`, so an unknown target may
+ * be running there.
  */
 export function resolvePeer(
   peers: readonly PeerInfo[],
@@ -679,12 +691,13 @@ export function resolvePeer(
 ): Outcome<PeerInfo> {
   const byId = peers.find((p) => p.sessionId === target);
   if (byId) return ok(byId);
-  const byName = peers.filter((p) => p.name === target);
+  const name = inlineText(target);
+  const byName = peers.filter((p) => p.name === name);
   if (byName.length === 1) return ok(byName[0]!);
   if (byName.length > 1)
     return fail(
       "invalid_request",
-      `${byName.length} live peers are named "${target}": ${byName
+      `${byName.length} live peers are named "${name}": ${byName
         .map(
           (p) =>
             `session ${p.sessionId} in ${p.cwd} (terminal ${p.terminalId}${p.machine === undefined ? "" : `, on machine "${p.machine}", cannot be messaged`})`,
@@ -706,7 +719,10 @@ export function resolvePeer(
   );
 }
 
-/** The notice delivered for one peer message, wrapped in the `peer:<name>` envelope (R14). */
+/**
+ * The notice delivered for one peer message, wrapped in the `peer:<name>` envelope (R14). `from` and
+ * `details` are printed beside the envelope by `pelegate watch`, so their values are inline.
+ */
 export function formatPeerNotice(record: PeerMessageRecord, wake: boolean): OwnerNotice {
   const body = [
     `Message from peer session "${record.fromName}" (session ${record.fromSessionId}, cwd ${record.fromCwd}). Peers are independent sessions, not your owner or your agents.`,
@@ -716,7 +732,7 @@ export function formatPeerNotice(record: PeerMessageRecord, wake: boolean): Owne
   ].join("\n");
   return {
     kind: "peerMessage",
-    from: record.fromName,
+    from: inlineText(record.fromName),
     wake,
     content: envelope({
       from: { role: "peer", name: record.fromName },
@@ -725,9 +741,9 @@ export function formatPeerNotice(record: PeerMessageRecord, wake: boolean): Owne
     }),
     details: {
       recordId: record.id,
-      peerSessionId: record.fromSessionId,
-      peerName: record.fromName,
-      peerCwd: record.fromCwd,
+      peerSessionId: inlineText(record.fromSessionId),
+      peerName: inlineText(record.fromName),
+      peerCwd: inlineText(record.fromCwd),
     },
   };
 }

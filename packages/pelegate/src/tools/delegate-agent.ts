@@ -2,6 +2,7 @@
 
 import { Type } from "typebox";
 import { LABEL_PATTERN } from "../kinds/patterns.ts";
+import { inlineText } from "../kinds/sender-envelope.ts";
 import type { DelegateRequest, DelegateResult } from "../ports/services.ts";
 import type { GateInput, ToolDef } from "../ports/tool.ts";
 import {
@@ -11,6 +12,7 @@ import {
   fromOutcome,
   invalidParameter,
   stringEnum,
+  warningLine,
 } from "../presentation/format.ts";
 import { expansionLines } from "../presentation/approval.ts";
 
@@ -147,10 +149,10 @@ function formatDelegated(r: DelegateResult) {
     `Delegated to ${r.definition} agent "${r.label}". Its result and questions arrive as messages; do not poll.`,
     r.model === undefined ? `model: ${r.modelSource}` : `model: ${r.model} (${r.modelSource})`,
     ...expansionLines(r.approvalExpansion),
-    ...r.warnings.map((w) => `Warning: ${w}`),
+    ...r.warnings.map(warningLine),
   ];
   return {
-    text: lines.join("\n"),
+    text: lines.map(inlineText).join("\n"),
     details: {
       label: r.label,
       model: r.model,

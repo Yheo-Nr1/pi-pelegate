@@ -84,6 +84,7 @@ import type { Notifier, OwnerNotice, TimerHandle } from "../ports/runtime.ts";
 import type { Lifecycle } from "../ports/services.ts";
 import type { MailboxId, MailboxStore, RejectedRecord } from "../ports/store.ts";
 import type { CommonDeps } from "./shared/deps.ts";
+import { inlineText } from "./shared/envelope.ts";
 import { mayConcernScope } from "./shared/journal-scope.ts";
 import { LifecycleGuard } from "./shared/lifecycle-guard.ts";
 import { listOwnedAgents } from "./shared/owned-agents.ts";
@@ -266,7 +267,9 @@ export class OwnerWatcher implements Lifecycle {
       // The subscriptions stay; the next notice or reconcile scan retries.
       logger.error("owner watcher: first scan failed", { error: errorText(error) });
       this.#deps.notifier.alert(
-        `pelegate could not read this session's agent mailboxes: ${errorText(error)} Fix the problem named above; ${this.#resumes()}`,
+        inlineText(
+          `pelegate could not read this session's agent mailboxes: ${errorText(error)} Fix the problem named above; ${this.#resumes()}`,
+        ),
         "error",
       );
     }
@@ -729,7 +732,9 @@ export class OwnerWatcher implements Lifecycle {
     if (attempts < deliveryMaxAttempts) this.#scheduleRetry(run);
     else if (attempts === deliveryMaxAttempts) {
       notifier.alert(
-        `pelegate could not deliver a ${notice.kind} notice from agent "${notice.from ?? "?"}" after ${attempts} tries: ${errorText(error)} It stays queued; it is tried again at every reconcile scan (journal.reconcileMs), on the next change to that agent's mailbox or when pi restarts, and list_agents shows the agent's state meanwhile.`,
+        inlineText(
+          `pelegate could not deliver a ${notice.kind} notice from agent "${notice.from ?? "?"}" after ${attempts} tries: ${errorText(error)} It stays queued; it is tried again at every reconcile scan (journal.reconcileMs), on the next change to that agent's mailbox or when pi restarts, and list_agents shows the agent's state meanwhile.`,
+        ),
         "error",
       );
     }
@@ -917,8 +922,10 @@ export class OwnerWatcher implements Lifecycle {
     }
   }
 
-  #notify(label: string, text: string): void {
+  /** `message` may quote the record a child wrote, so it is kept to one line with no live tag. */
+  #notify(label: string, message: string): void {
     const { notifier, logger } = this.#deps;
+    const text = inlineText(message);
     notifier.alert(text, "error");
     try {
       notifier.deliver({ kind: "attention", from: label, wake: true, content: text });

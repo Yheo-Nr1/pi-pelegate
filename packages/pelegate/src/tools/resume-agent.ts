@@ -1,6 +1,7 @@
 // Derived from pi-herdsman (c) 2026 Jeffrey Boadi, Apache-2.0. Modified by pelegate contributors: description ported from resume_agent; terminals replace panes; session continuation goes through DelegationService.resume.
 
 import { Type } from "typebox";
+import { inlineText } from "../kinds/sender-envelope.ts";
 import type { DelegateResult } from "../ports/services.ts";
 import type { ToolDef } from "../ports/tool.ts";
 import {
@@ -8,6 +9,7 @@ import {
   filesParameter,
   fromOutcome,
   invalidParameter,
+  warningLine,
 } from "../presentation/format.ts";
 import { expansionLines } from "../presentation/approval.ts";
 
@@ -53,10 +55,10 @@ function formatResumed(r: DelegateResult) {
     `Resumed ${r.definition} agent "${r.label}". Its result and questions arrive as messages; do not poll.`,
     r.model === undefined ? `model: ${r.modelSource}` : `model: ${r.model} (${r.modelSource})`,
     ...expansionLines(r.approvalExpansion),
-    ...r.warnings.map((w) => `Warning: ${w}`),
+    ...r.warnings.map(warningLine),
   ];
   return {
-    text: lines.join("\n"),
+    text: lines.map(inlineText).join("\n"),
     details: {
       label: r.label,
       model: r.model,
