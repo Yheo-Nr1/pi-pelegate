@@ -65,6 +65,7 @@ import type {
 } from "../ports/services.ts";
 import type { MailboxId, MailboxStore } from "../ports/store.ts";
 import { peerMessage } from "../kinds/peer-message.ts";
+import { peerLabelRetryIntervalMs } from "../settings/sections/peers.ts";
 import type { CommonDeps } from "./shared/deps.ts";
 import { envelope, inlineText } from "./shared/envelope.ts";
 import { isHcError, isHcUnreachableKind } from "./shared/hc-errors.ts";
@@ -189,7 +190,7 @@ export class PeerServiceImpl implements PeerService {
     run.guard.setInterval(() => this.#sweep(run), settings.mailbox.gcIntervalMs);
     run.guard.setInterval(
       () => void this.#label(run),
-      Math.min(settings.mailbox.gcIntervalMs, Math.max(1, settings.peers.deadInboxGraceMs / 2)),
+      peerLabelRetryIntervalMs(settings.mailbox.gcIntervalMs, settings.peers.deadInboxGraceMs),
     );
     run.guard.setTimeout(() => this.#sweep(run), 0);
     await this.#label(run);
