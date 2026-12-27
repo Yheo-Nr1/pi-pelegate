@@ -228,10 +228,14 @@ export function createDefinitionCatalog(options: DefinitionCatalogOptions): Defi
       if (problem) warnings.push(`${definition.path}: ${problem} Launching it will fail.`);
     }
     for (const definition of effective.filter(definitionEnabled)) {
-      // Judged as a leaf: whether `agents` applies depends on the depth, known only at launch.
-      const leaf = asLeaf(definition);
-      for (const problem of claudeDefinitionProblems(leaf, options.requiredTools?.(leaf) ?? []))
-        warnings.push(`${definition.path}: ${problem} Launching it will fail.`);
+      const problems = (judged: AgentDefinition) =>
+        claudeDefinitionProblems(judged, options.requiredTools?.(judged) ?? []);
+      // At the depth limit the agent runs as a leaf, without `agents`, and that problem is gone.
+      const always = new Set(problems(asLeaf(definition)));
+      for (const problem of problems(definition))
+        warnings.push(
+          `${definition.path}: ${problem} Launching it ${always.has(problem) ? "will fail" : "will fail, except at delegation.maxAgentDepth"}.`,
+        );
     }
     for (const definition of effective)
       for (const reference of definition.frontmatter.agents ?? [])
@@ -334,7 +338,7 @@ export function createDefinitionCatalog(options: DefinitionCatalogOptions): Defi
         ...(request.model === undefined ? {} : { model: request.model }),
         ...(request.thinking === undefined ? {} : { thinking: request.thinking }),
         ...(bodyPromptPath === undefined ? {} : { bodyPromptPath }),
-        ...(claude && body ? { bodyPrompt: body } : {}),
+        ...(claude ? { bodyPrompt: body } : {}),
         ...(contextFiles === undefined ? {} : { contextFiles }),
         skillPaths: skillRefs.map((skill) => skill.path),
         requiredTools,

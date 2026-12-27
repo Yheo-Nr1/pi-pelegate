@@ -141,7 +141,7 @@ function unknownTool(name: string): string {
   if (/[()]/u.test(name))
     return `${quoted} is a Claude Code permission rule, and pelegate grants or removes whole tools only. Name the tool alone, and put the rule in the permissions of your Claude Code settings.`;
   if (name.startsWith("mcp__"))
-    return `${quoted} is not available: a Claude Code child loads no MCP server but pelegate's. Remove it, or set harness: pi.`;
+    return `${quoted} is not available: pelegate gives a Claude Code child no MCP server but its own. Remove it, or set harness: pi.`;
   if (name === "ls") return '"ls" has no counterpart in Claude Code. Use Glob, which lists files.';
   const near = CLAUDE_TOOLS.find((tool) => tool.toLowerCase() === name.toLowerCase());
   if (near) return `${quoted} is not a Claude Code tool name. Did you mean ${near}?`;
@@ -169,6 +169,7 @@ function selectTools(
     frontmatter.noBuiltinTools === true ||
     (frontmatter.tools !== undefined && !(entries.length > 0 && entries.every(isArrayModifier)));
   const granted = new Set<string>();
+  const removed = new Map<string, string>();
   const denied = new Set<string>();
   const isOwn = (name: string) =>
     requiredTools.includes(
@@ -198,7 +199,8 @@ function selectTools(
     if (!mcp && !tools.every((tool) => CLAUDE_TOOLS.includes(tool)))
       return refuse(field, unknownTool(name));
     for (const tool of tools) {
-      granted.delete(tool);
+      if (field === "tools") removed.set(tool, name);
+      else granted.delete(tool);
       if (!closed || mcp) denied.add(tool);
     }
   };
@@ -213,12 +215,25 @@ function selectTools(
       );
     else grant(name);
   }
+  // An overlay's removal that missed its entry (`-Bash` on a base that lists bash) ends up here.
+  for (const [tool, name] of removed)
+    if (granted.has(tool))
+      refuse(
+        "tools",
+        `it both grants ${tool} and removes it with ${JSON.stringify(`-${name}`)}. Keep one, and in an override spell the tool as the definition it edits does.`,
+      );
   if (frontmatter.noBuiltinTools === true && granted.size > 0)
     refuse(
       "noBuiltinTools",
-      `it removes every built-in tool, and tools grants ${[...granted].join(", ")}, which are built in to Claude Code. Remove one of the two fields.`,
+      `it removes every built-in tool, and tools grants ${[...granted].join(", ")}, which are built in to Claude Code. Remove tools, or remove noBuiltinTools and list the tools by plain name.`,
     );
-  for (const name of normalizedToolNames(frontmatter.excludeTools)) exclude("excludeTools", name);
+  for (const name of normalizedToolNames(frontmatter.excludeTools))
+    if (isArrayModifier(name))
+      refuse(
+        "excludeTools",
+        `${JSON.stringify(name)} matches no entry of the definition it edits. Spell the tool as that definition does, or remove the entry.`,
+      );
+    else exclude("excludeTools", name);
   if (closed ? !granted.has("Artifact") : denied.has("Artifact")) denied.add(ARTIFACTS_SERVER);
   return { ...(closed ? { available: [...granted] } : {}), denied: [...denied] };
 }
@@ -306,12 +321,13 @@ const FIELD_RULES = {
 function resolveFields(
   definition: AgentDefinition,
   requiredTools: readonly string[],
+  body = definition.body,
 ): { problems: string[]; tools: ToolSelection } {
   const problems: string[] = [];
   const refuse: Refuse = (field, reason) =>
     void problems.push(`agent ${definition.name} field ${field}: ${reason}`);
   const { frontmatter } = definition;
-  const input = { frontmatter, definition, hasBody: definition.body.trim().length > 0 };
+  const input = { frontmatter, definition, hasBody: body.trim().length > 0 };
   for (const field of DEFINITION_FIELDS) {
     const reason = FIELD_RULES[field](input);
     if (reason !== undefined) refuse(field, reason);
@@ -335,12 +351,17 @@ export function claudeLaunchArgs(
   input: {
     model?: string;
     thinking?: ThinkingLevel;
+    /** The expanded body; the definition's own text is judged when it is absent. */
     bodyPrompt?: string;
     requiredTools?: readonly string[];
   },
 ): string[] {
   const { frontmatter } = definition;
-  const { problems, tools } = resolveFields(definition, input.requiredTools ?? []);
+  const { problems, tools } = resolveFields(
+    definition,
+    input.requiredTools ?? [],
+    input.bodyPrompt,
+  );
   const requested = input.model ?? configuredModel(frontmatter);
   const model = requested === undefined ? undefined : claudeModel(requested);
   // A model chosen at assignment time gets its own default effort, not the definition's, as for pi.
@@ -359,10 +380,10 @@ export function claudeLaunchArgs(
   if (tools.available) {
     // --tools decides which built-in tools exist. --allowedTools lets them run unasked, as in pi:
     // nobody answers a prompt in the child. dontAsk turns every other prompt into a denial that
-    // the child can report.
+    // the child can report. --tools leaves the browser tools, so --no-chrome turns those off.
     args.push("--tools", tools.available.join(","));
     if (tools.available.length > 0) args.push("--allowedTools", tools.available.join(","));
-    args.push("--permission-mode", "dontAsk");
+    args.push("--permission-mode", "dontAsk", "--no-chrome");
   }
   if (tools.denied.length > 0) args.push("--disallowedTools", tools.denied.join(","));
   if (frontmatter.noSkills ?? frontmatter.inheritSkills === false)

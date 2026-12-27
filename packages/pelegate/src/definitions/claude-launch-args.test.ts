@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentDefinition, DefinitionFrontmatter } from "../ports/definitions.ts";
-import { DEFINITION_FIELDS, type DefinitionField } from "./agent-definitions.ts";
+import {
+  composeFrontmatter,
+  DEFINITION_FIELDS,
+  type DefinitionField,
+} from "./agent-definitions.ts";
 import {
   claudeDefinitionProblems,
   claudeInheritedModel,
@@ -28,6 +32,7 @@ const closed = (...tools: string[]) => [
   ...(tools.length ? ["--allowedTools", tools.join(",")] : []),
   "--permission-mode",
   "dontAsk",
+  "--no-chrome",
   ...NO_ARTIFACTS,
 ];
 
@@ -159,6 +164,11 @@ test("the body appends to the system prompt, or replaces it in replace mode", ()
     bodyPrompt,
   ]);
   assert.throws(() => args({ systemPromptMode: "replace" }, " \n"), /needs a body/);
+  // The expanded body decides: a body that only includes an empty file replaces nothing.
+  assert.throws(
+    () => claudeLaunchArgs(def({ systemPromptMode: "replace" }), { bodyPrompt: "" }),
+    /needs a body/,
+  );
 });
 
 test("pi's tool names and Claude Code's both work, and mean the same tools", () => {
@@ -177,7 +187,7 @@ test("a tool name that cannot be honoured is refused with its own fix", () => {
     ["ls", /Use Glob/],
     ["*", /wildcard/],
     ["Bash(git log)", /permission rule.*Claude Code settings/],
-    ["mcp__github__search", /loads no MCP server but pelegate's/],
+    ["mcp__github__search", /no MCP server but its own/],
     ["AskUserQuestion", /waits for a person.*await_owner/],
     ["delegate_agent", /not a tool pelegate knows/],
   ];
@@ -219,6 +229,28 @@ test("exclusions apply to a list, to noTools and to other MCP servers", () => {
     () => args({ noBuiltinTools: true, tools: ["read"] }),
     /field noBuiltinTools:.*Read/,
   );
+});
+
+test("an override that removes a tool never leaves it in place unnoticed", () => {
+  const over = (base: DefinitionFrontmatter, override: DefinitionFrontmatter) =>
+    args(composeFrontmatter({ harness: "claude", ...base }, override, "c"));
+  const base = { tools: ["read", "bash"] };
+  assert.deepEqual(over(base, { tools: ["-bash"] }), closed("Read"));
+  assert.deepEqual(over(base, { tools: ["- bash"] }), closed("Read"));
+  // The other spelling, and a misspelling, are refused instead of ignored.
+  assert.throws(() => over(base, { tools: ["-Bash"] }), /grants Bash and removes it with "-Bash"/);
+  assert.throws(() => over(base, { tools: ["-bsh"] }), /field tools: "bsh" is not a tool/);
+  assert.throws(() => over({}, { tools: ["bash", "-Bash"] }), /grants Bash and removes it/);
+  assert.throws(
+    () => over({ excludeTools: ["bash"] }, { excludeTools: ["-Bash"] }),
+    /matches no entry/,
+  );
+  // Removing a tool the list does not have already holds, and an empty list stays closed.
+  assert.deepEqual(over(base, { tools: ["-WebFetch"] }), closed("Read", "Bash"));
+  assert.deepEqual(over({ tools: [] }, { tools: ["-bash"] }), closed());
+  assert.throws(() => args({ tools: ["-bash", "bash"] }), /grants Bash and removes it/);
+  // pi keeps its rule: an unmatched removal is dropped.
+  assert.deepEqual(composeFrontmatter(base, { tools: ["-Bash"] }, "p").tools, ["read", "bash"]);
 });
 
 test("the artifacts server goes with the Artifact tool", () => {

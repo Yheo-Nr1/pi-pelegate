@@ -489,12 +489,16 @@ test("list warns about a claude definition that cannot launch, and plan refuses 
   const fx = await fixture(t, { requiredTools: () => ["notify_owner"] });
   await put(fx.global, "bad.md", md("name: bad\nharness: claude\nthinking: off\ntools: [red]"));
   await put(fx.global, "off.md", md("name: off\nharness: claude\nenabled: false\ntools: [red]"));
-  // `agents` depends on the depth, so only the launch judges it.
+  // `agents` is dropped at the depth limit, so its warning says where the launch works.
   await put(fx.global, "nest.md", md("name: nest\nharness: claude\nagents: [bad]"));
   await put(fx.global, "good.md", md("name: good\nharness: claude\ntools: [read, notify_owner]"));
   const { definitions, warnings } = await fx.catalog.list(fx.dir);
   assert.equal(definitions.length, 4, "a warning does not remove a definition");
-  assert.equal(warnings.length, 2);
+  assert.equal(warnings.length, 3);
+  assert.match(
+    warnings[2]!,
+    /nest\.md: agent nest field agents: .*except at delegation\.maxAgentDepth\./,
+  );
   assert.match(warnings[0]!, /bad\.md: agent bad field thinking: .*Launching it will fail\./);
   assert.match(warnings[1]!, /bad\.md: agent bad field tools: .*Launching it will fail\./);
   const plan = async (name: string) =>

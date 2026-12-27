@@ -208,7 +208,7 @@ function applyArrayModifiers(base: readonly string[], entries: readonly string[]
   const result = plain.length > 0 || entries.length === 0 ? [...new Set(plain)] : [...base];
   for (const entry of entries) {
     if (!isArrayModifier(entry)) continue;
-    const value = entry.slice(1);
+    const value = entry.slice(1).trim();
     const index = result.indexOf(value);
     if (entry[0] === "+" && index < 0) result.push(value);
     if (entry[0] === "-" && index >= 0) result.splice(index, 1);
@@ -262,6 +262,22 @@ function approvalPolicy(
   return { wildcard, names: [...names], except: wildcard ? [...except] : [] };
 }
 
+/**
+ * `-name` entries that removed nothing, because the list being edited spells the tool another way or
+ * does not have it. pi ignores them. Claude Code tools go by two names (`bash`, `Bash`), so there an
+ * ignored removal could leave the tool in place.
+ */
+function unmatchedRemovals(base: readonly string[], entries: readonly string[]): string[] {
+  const plain = entries.filter((entry) => !isArrayModifier(entry));
+  const present = new Set([
+    ...(plain.length > 0 ? plain : base),
+    ...entries.filter((entry) => entry[0] === "+").map((entry) => entry.slice(1).trim()),
+  ]);
+  return entries
+    .filter((entry) => entry[0] === "-" && !present.has(entry.slice(1).trim()))
+    .map((entry) => `-${entry.slice(1).trim()}`);
+}
+
 /** Overlay `override` on `base`: plain fields replace, list fields may use +name / -name edits. */
 export function composeFrontmatter(
   base: DefinitionFrontmatter | undefined,
@@ -292,6 +308,8 @@ export function composeFrontmatter(
         effective.tools = entries.every(isArrayModifier)
           ? entries
           : applyArrayModifiers([], entries);
+        if (effective.harness === "claude" && !entries.every(isArrayModifier))
+          effective.tools.push(...unmatchedRemovals([], entries));
         continue;
       }
       const inheritedTools = normalizedToolNames(baseEntries);
@@ -302,7 +320,16 @@ export function composeFrontmatter(
       }
     }
     const inherited = field === "tools" ? normalizedToolNames(baseEntries) : (baseEntries ?? []);
-    effective[field] = applyArrayModifiers(inherited, entries);
+    const edited = applyArrayModifiers(inherited, entries);
+    effective[field] = edited;
+    // Kept for claude-launch-args.ts, which knows both names and refuses what it cannot apply.
+    if (effective.harness === "claude" && (field === "tools" || field === "excludeTools")) {
+      const unmatched = unmatchedRemovals(inherited, entries);
+      // Only removals would read as edits of the default set: the list was closed and stays closed.
+      if (field === "tools" && edited.length === 0 && unmatched.length > 0)
+        effective.noTools = true;
+      edited.push(...unmatched);
+    }
   }
   return effective;
 }
