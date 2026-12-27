@@ -14,7 +14,7 @@
 //   `from="owner"`, and that text is its assignment. Everything else keeps the full guard.
 // - The notice comes before the body, so it is read before any claim the body makes.
 // - Attribute values are XML-escaped, and characters that break a line, are invisible or reorder text
-//   become numeric entities, so a label or name cannot close the attribute or the tag, start a line
+//   become numeric entities (except the emoji selectors, see UNPRINTABLE), so a label or name cannot close the attribute or the tag, start a line
 //   of its own, or be displayed as something else.
 // - The body is neutralized, not rejected: every bracket that begins a `pelegate` tag, or something
 //   that reads as one (TAG_LIKE), is rewritten to `&lt;`, so the body can never open or close an
@@ -64,12 +64,17 @@ const ATTRIBUTE_ESCAPES: Record<string, string> = {
   "'": "&#39;",
 };
 
-/** Control, format (zero-width, bidirectional), line- and paragraph-separator characters. */
-const UNPRINTABLE = String.raw`\p{Cc}\p{Cf}\p{Zl}\p{Zp}`;
+/** Characters that show nothing: control, format (zero-width, bidirectional), fillers, Braille blank. */
+const INVISIBLE = String.raw`\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u{2800}`;
+
+// What a value on one line may not hold: invisible characters and line or paragraph separators. The two
+// selectors that only pick the text or emoji form of the character before them stay, because ordinary
+// names with emoji hold them.
+const UNPRINTABLE = String.raw`(?![\u{fe0e}\u{fe0f}])[${INVISIBLE}\p{Zl}\p{Zp}]`;
 
 // The wide and small forms of < > and " are escaped too: they read as the character they stand for.
 const ATTRIBUTE_UNSAFE = new RegExp(
-  String.raw`[&<>"'\u{ff1c}\u{fe64}\u{ff1e}\u{fe65}\u{ff02}${UNPRINTABLE}]`,
+  String.raw`[&<>"'\u{ff1c}\u{fe64}\u{ff1e}\u{fe65}\u{ff02}]|${UNPRINTABLE}`,
   "gu",
 );
 
@@ -78,22 +83,24 @@ const escapeAttribute = (value: string): string =>
 
 // What reads as the start of a `pelegate` tag: a bracket (also in its wide or small form), then any
 // run of space, slashes, backslashes and characters that show nothing, then the name in any case,
-// with ASCII or full-width letters and such characters between them.
-// - Accepted limit: look-alike letters of other alphabets (a Cyrillic e) and mathematical letters are
-//   not caught. There is no closed list of them, and the tag they form is not spelled `pelegate`.
+// with ASCII or full-width letters and such characters between them. An ASCII letter, digit, `_` or `-`
+// right after the name makes it another name (`Promise<PelegateSettings>`), which is left alone.
+// - Accepted limit: look-alikes are not chased beyond the forms listed here. Letters of other alphabets
+//   (a Cyrillic e), mathematical letters, other bracket and slash symbols (angle quotes, CJK brackets,
+//   set minus) and combining marks pass. There is no closed list of them, and what they form is not
+//   spelled as a `pelegate` tag.
 // - Linear time: no part can match what follows it, so there is nothing to backtrack into, and the
 //   run stops at the next bracket.
-const INVISIBLE = String.raw`\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}`;
 const WIDE_OFFSET = 0xfee0; // pelegate-protocol: Unicode distance from an ASCII letter to its full-width form
 const NAME = [..."pelegate"]
   .map((c) => `[${c}${String.fromCodePoint(c.codePointAt(0)! + WIDE_OFFSET)}]`)
   .join(`[${INVISIBLE}]*`);
 const TAG_LIKE = new RegExp(
-  String.raw`[<\u{ff1c}\u{fe64}](?=[\s\\/\u{ff0f}\u{ff3c}\u{fe68}\u{2044}\u{2215}${INVISIBLE}]*${NAME})`,
+  String.raw`[<\u{ff1c}\u{fe64}](?=[\s\\/\u{ff0f}\u{ff3c}\u{fe68}\u{2044}\u{2215}${INVISIBLE}]*${NAME}(?![a-z\d_-]))`,
   "giu",
 );
 
-const UNPRINTABLE_ANY = new RegExp(`[${UNPRINTABLE}]`, "gu");
+const UNPRINTABLE_ANY = new RegExp(UNPRINTABLE, "gu");
 
 /**
  * `text` with every `pelegate` tag made inert and its lines kept: for text of another session that
