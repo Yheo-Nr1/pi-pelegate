@@ -3,6 +3,7 @@ import test from "node:test";
 import type { AgentDefinition, DefinitionFrontmatter } from "../ports/definitions.ts";
 import {
   composeFrontmatter,
+  composeRemovals,
   DEFINITION_FIELDS,
   type DefinitionField,
 } from "./agent-definitions.ts";
@@ -25,7 +26,14 @@ const args = (frontmatter: DefinitionFrontmatter, body?: string) =>
   claudeLaunchArgs(def(frontmatter, body), { requiredTools: OWN });
 const value = (argv: readonly string[], flag: string) =>
   argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined;
-const NO_ARTIFACTS = ["--disallowedTools", "mcp__claude-artifacts"];
+const SERVERS = [
+  "mcp__computer-use",
+  "mcp__claude-in-chrome",
+  "mcp__ide",
+  "mcp__workspace",
+  "mcp__Claude_Preview",
+  "mcp__Claude_Browser",
+];
 const closed = (...tools: string[]) => [
   "--tools",
   tools.join(","),
@@ -33,8 +41,24 @@ const closed = (...tools: string[]) => [
   "--permission-mode",
   "dontAsk",
   "--no-chrome",
-  ...NO_ARTIFACTS,
+  "--disallowedTools",
+  [
+    ...(tools.includes("Artifact") ? [] : ["mcp__claude-artifacts"]),
+    ...SERVERS,
+    ...["Glob", "Grep"].filter((tool) => !tools.includes(tool)),
+  ].join(","),
 ];
+/** The definition that `layers` compose to, lowest precedence first, as the catalog builds it. */
+const layered = (...layers: DefinitionFrontmatter[]): AgentDefinition => {
+  let composed: AgentDefinition | undefined;
+  for (const layer of layers)
+    composed = {
+      ...def({}),
+      frontmatter: composeFrontmatter(composed?.frontmatter, layer, "c"),
+      removals: composeRemovals(composed, layer),
+    };
+  return composed!;
+};
 
 /** A value for each field: the arguments it becomes, or the refusal. `[]` means no argument is due. */
 const OUTCOMES = {
@@ -232,29 +256,88 @@ test("exclusions apply to a list, to noTools and to other MCP servers", () => {
 });
 
 test("an override that removes a tool never leaves it in place unnoticed", () => {
-  const over = (base: DefinitionFrontmatter, override: DefinitionFrontmatter) =>
-    args(composeFrontmatter({ harness: "claude", ...base }, override, "c"));
-  const base = { tools: ["read", "bash"] };
-  assert.deepEqual(over(base, { tools: ["-bash"] }), closed("Read"));
-  assert.deepEqual(over(base, { tools: ["- bash"] }), closed("Read"));
+  const claude: DefinitionFrontmatter = { harness: "claude" };
+  const tools = (...names: string[]): DefinitionFrontmatter => ({ tools: names });
+  const exclude = (...names: string[]): DefinitionFrontmatter => ({ excludeTools: names });
+  const base = tools("read", "bash");
+  // The harness may come first, last or between: every order gives the same result.
+  const over = (...layers: DefinitionFrontmatter[]) => {
+    const results = Array.from({ length: layers.length + 1 }, (_, at) => {
+      try {
+        const all = [...layers.slice(0, at), claude, ...layers.slice(at)];
+        return claudeLaunchArgs(layered(...all), { requiredTools: OWN });
+      } catch (error) {
+        return (error as Error).message;
+      }
+    });
+    for (const result of results) assert.deepEqual(result, results[0]);
+    return results[0]!;
+  };
+  const refused = (result: string | string[], pattern: RegExp) => {
+    assert.equal(typeof result, "string", `launched: ${JSON.stringify(result)}`);
+    assert.match(result as string, pattern);
+  };
+  assert.deepEqual(over(base, tools("-bash")), closed("Read"));
+  assert.deepEqual(over(base, tools("- bash")), closed("Read"));
   // The other spelling, and a misspelling, are refused instead of ignored.
-  assert.throws(() => over(base, { tools: ["-Bash"] }), /grants Bash and removes it with "-Bash"/);
-  assert.throws(() => over(base, { tools: ["-bsh"] }), /field tools: "bsh" is not a tool/);
-  assert.throws(() => over({}, { tools: ["bash", "-Bash"] }), /grants Bash and removes it/);
-  assert.throws(
-    () => over({ excludeTools: ["bash"] }, { excludeTools: ["-Bash"] }),
-    /matches no entry/,
-  );
+  refused(over(base, tools("-Bash")), /grants Bash and removes it with "-Bash"/);
+  refused(over(tools("read", "bash", "Bash"), tools("-bash")), /grants Bash and removes it/);
+  refused(over(base, tools("-bsh")), /field tools: "bsh" is not a tool/);
+  refused(over(tools("bash", "-Bash")), /grants Bash and removes it/);
+  refused(over(exclude("bash"), exclude("-Bash")), /"-Bash" does not lift the exclusion of Bash/);
+  refused(over(exclude("bash"), exclude("-bsh")), /field excludeTools: "bsh" is not a tool/);
+  assert.deepEqual(over(exclude("bash"), exclude("-bash")), []);
+  // A later full list, or adding the same name again, ends the removal.
+  assert.deepEqual(over(base, tools("-Bash"), tools("bash")), closed("Bash"));
+  assert.deepEqual(over(base, tools("-bash"), tools("+bash")), closed("Read", "Bash"));
   // Removing a tool the list does not have already holds, and an empty list stays closed.
-  assert.deepEqual(over(base, { tools: ["-WebFetch"] }), closed("Read", "Bash"));
-  assert.deepEqual(over({ tools: [] }, { tools: ["-bash"] }), closed());
+  assert.deepEqual(over(base, tools("-WebFetch")), closed("Read", "Bash"));
+  assert.deepEqual(over(tools(), tools("-bash")), closed());
+  // A pi extension's tool that an override took out does not matter to Claude Code.
+  assert.deepEqual(over(tools("read", "my_tool"), tools("-my_tool")), closed("Read"));
   assert.throws(() => args({ tools: ["-bash", "bash"] }), /grants Bash and removes it/);
-  // pi keeps its rule: an unmatched removal is dropped.
-  assert.deepEqual(composeFrontmatter(base, { tools: ["-Bash"] }, "p").tools, ["read", "bash"]);
 });
 
-test("the artifacts server goes with the Artifact tool", () => {
-  assert.equal(value(args({ tools: ["Artifact"] }), "--disallowedTools"), undefined);
+test("a definition that ends on pi has the lists pi always had, whatever a lower layer said", () => {
+  for (const harness of ["pi", "claude"] as const) {
+    const pi = layered(
+      { harness, tools: ["read", "bash"], excludeTools: ["edit"] },
+      { tools: ["-Bash"], excludeTools: ["-Edit"] },
+      { harness: "pi" },
+    );
+    assert.deepEqual(pi.frontmatter.tools, ["read", "bash"]);
+    assert.deepEqual(pi.frontmatter.excludeTools, ["edit"]);
+    const emptied = layered({ harness, tools: [] }, { tools: ["-bash"] }, { harness: "pi" });
+    assert.deepEqual(emptied.frontmatter, { harness: "pi", tools: [] });
+  }
+});
+
+test("pi's and Claude Code's name for a tool remove the same set", () => {
+  for (const [pi, claude, removed] of [
+    ["bash", "Bash", "Bash,PowerShell,Monitor"],
+    ["edit", "Edit", "Edit,NotebookEdit"],
+    ["find", "Glob", "Glob"],
+  ] as const)
+    for (const name of [pi, claude]) {
+      assert.equal(value(args({ excludeTools: [name] }), "--disallowedTools"), removed);
+      assert.equal(value(args({ tools: [`-${name}`] }), "--disallowedTools"), removed);
+      assert.deepEqual(
+        args({ tools: ["read", ...removed.split(",")], excludeTools: [name] }),
+        closed("Read"),
+      );
+    }
+});
+
+test("a closed list denies the built-in MCP servers and the search tools it does not grant", () => {
+  const denied = (...tools: string[]) =>
+    value(args({ tools }), "--disallowedTools")!.split(",").sort();
+  const all = ["mcp__claude-artifacts", ...SERVERS];
+  assert.deepEqual(denied("Read", "Agent"), [...all, "Glob", "Grep"].sort());
+  assert.deepEqual(denied("Agent", "grep"), [...all, "Glob"].sort());
+  assert.deepEqual(denied("Agent", "find", "grep"), all.sort());
+  assert.deepEqual(denied("Artifact", "find", "grep"), [...SERVERS].sort());
+  // Claude Code's default set stays as it is, except for what is excluded.
+  assert.deepEqual(args({}), []);
   assert.equal(
     value(args({ excludeTools: ["Artifact"] }), "--disallowedTools"),
     "Artifact,mcp__claude-artifacts",

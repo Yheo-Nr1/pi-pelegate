@@ -33,6 +33,14 @@ export interface DefinitionFrontmatter {
 
 export type DefinitionOrigin = "builtin" | "global" | "project";
 
+/** One `-name` edit that an overlay made to a tool list. */
+export interface ListRemoval {
+  field: "tools" | "excludeTools";
+  name: string;
+  /** Whether the list had that exact name. */
+  matched: boolean;
+}
+
 export interface AgentDefinition {
   name: string;
   /** Absolute path of the file that defined it last (after overrides). */
@@ -40,6 +48,8 @@ export interface AgentDefinition {
   origin: DefinitionOrigin;
   frontmatter: DefinitionFrontmatter;
   body: string;
+  /** The removals behind the composed lists, for a harness that gives a tool more than one name. */
+  removals?: readonly ListRemoval[];
 }
 
 /** A compact row for `list_agents` and the roster in tool guidance. */

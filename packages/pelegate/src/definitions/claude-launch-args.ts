@@ -16,18 +16,21 @@ import {
   type ThinkingLevel,
 } from "./agent-definitions.ts";
 
-/**
- * pi's built-in tool names, as Claude Code tools. `exclude` is wider where Claude Code has a second
- * tool with the same power, so that "no bash" still means no shell.
- */
-const PI_TOOLS: ReadonlyMap<string, { grant: string; exclude: readonly string[] }> = new Map([
-  ["read", { grant: "Read", exclude: ["Read"] }],
-  ["bash", { grant: "Bash", exclude: ["Bash", "PowerShell", "Monitor"] }],
-  ["edit", { grant: "Edit", exclude: ["Edit", "NotebookEdit"] }],
-  ["write", { grant: "Write", exclude: ["Write"] }],
-  ["grep", { grant: "Grep", exclude: ["Grep"] }],
-  ["find", { grant: "Glob", exclude: ["Glob"] }],
+/** pi's built-in tool names, as Claude Code tools. */
+const PI_TOOLS: ReadonlyMap<string, string> = new Map([
+  ["read", "Read"],
+  ["bash", "Bash"],
+  ["edit", "Edit"],
+  ["write", "Write"],
+  ["grep", "Grep"],
+  ["find", "Glob"],
 ]);
+/** Removing the first also removes the others, which can do the same: "no Bash" means no shell. */
+const SAME_POWER: ReadonlyMap<string, readonly string[]> = new Map([
+  ["Bash", ["PowerShell", "Monitor"]],
+  ["Edit", ["NotebookEdit"]],
+]);
+const claudeTool = (name: string): string => PI_TOOLS.get(name) ?? name;
 
 /** Tools that wait for a person: Claude Code denies or holds them in an unattended session. */
 const INTERACTIVE_TOOLS: readonly string[] = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"];
@@ -87,8 +90,25 @@ export const CLAUDE_TOOLS: readonly string[] = [
 const EFFORT_LEVELS: readonly ThinkingLevel[] = ["low", "medium", "high", "xhigh", "max"];
 
 const OWN_MCP_PREFIX = "mcp__pelegate__";
-/** Claude Code can load this server even with --strict-mcp-config, and --tools does not cover MCP. */
-const ARTIFACTS_SERVER = "mcp__claude-artifacts";
+/**
+ * MCP servers built in to Claude Code. It can load them even with --strict-mcp-config, and --tools
+ * does not cover MCP, so a closed list denies them. The names come from Claude Code's docs (mcp.md,
+ * managed-mcp.md, computer-use.md); that a deny rule matches these servers is not tested live.
+ */
+const ARTIFACTS_SERVER = "mcp__claude-artifacts"; // goes with the Artifact tool
+const BUILT_IN_SERVERS: readonly string[] = [
+  "mcp__computer-use",
+  "mcp__claude-in-chrome",
+  "mcp__ide",
+  "mcp__workspace",
+  "mcp__Claude_Preview",
+  "mcp__Claude_Browser",
+];
+/**
+ * A subagent can be offered these although `--tools` leaves them out (seen live with Claude Code
+ * 2.1.358), and code in Code Mode can too (docs only), so a closed list denies the ones not granted.
+ */
+const RETURNING_TOOLS: readonly string[] = ["Glob", "Grep"];
 /** `mcp__server`, `mcp__server__tool` or `mcp__server__*`: the forms a deny rule matches. */
 const MCP_NAME = /^mcp__[A-Za-z0-9_-]+(?:__\*)?$/u;
 const MODEL_THINKING_SUFFIX = new RegExp(`:(?:${VALID_THINKING_LEVELS.join("|")})$`, "u");
@@ -159,7 +179,7 @@ interface ToolSelection {
  * noBuiltinTools closes the set; otherwise Claude Code's default set stays, minus what is excluded.
  */
 function selectTools(
-  frontmatter: DefinitionFrontmatter,
+  { frontmatter, removals = [] }: AgentDefinition,
   requiredTools: readonly string[],
   refuse: Refuse,
 ): ToolSelection {
@@ -170,6 +190,7 @@ function selectTools(
     (frontmatter.tools !== undefined && !(entries.length > 0 && entries.every(isArrayModifier)));
   const granted = new Set<string>();
   const removed = new Map<string, string>();
+  const excluded = new Set<string>();
   const denied = new Set<string>();
   const isOwn = (name: string) =>
     requiredTools.includes(
@@ -178,7 +199,7 @@ function selectTools(
 
   const grant = (name: string) => {
     if (isOwn(name)) return; // always granted
-    const tool = PI_TOOLS.get(name)?.grant ?? name;
+    const tool = claudeTool(name);
     if (INTERACTIVE_TOOLS.includes(tool))
       refuse(
         "tools",
@@ -187,27 +208,32 @@ function selectTools(
     else if (CLAUDE_TOOLS.includes(tool)) granted.add(tool);
     else refuse("tools", unknownTool(name));
   };
-  const exclude = (field: "tools" | "excludeTools", name: string) => {
-    if (isOwn(name) || `${name}__`.startsWith(OWN_MCP_PREFIX))
-      return refuse(
+  /** The tools `name` removes; none, and a refusal, when it is not a tool that can be removed. */
+  const removedBy = (field: "tools" | "excludeTools", name: string): readonly string[] => {
+    if (isOwn(name) || `${name}__`.startsWith(OWN_MCP_PREFIX)) {
+      refuse(
         field,
         `${JSON.stringify(name)} is pelegate's own tool, which every child keeps. Remove that entry.`,
       );
-    if (name === DELEGATION_TOOL) return; // the child does not have it
-    const mcp = MCP_NAME.test(name);
-    const tools = PI_TOOLS.get(name)?.exclude ?? [name];
-    if (!mcp && !tools.every((tool) => CLAUDE_TOOLS.includes(tool)))
-      return refuse(field, unknownTool(name));
-    for (const tool of tools) {
-      if (field === "tools") removed.set(tool, name);
-      else granted.delete(tool);
-      if (!closed || mcp) denied.add(tool);
+      return [];
+    }
+    if (name === DELEGATION_TOOL) return []; // the child does not have it
+    const tool = claudeTool(name);
+    if (MCP_NAME.test(name) || CLAUDE_TOOLS.includes(tool))
+      return [tool, ...(SAME_POWER.get(tool) ?? [])];
+    refuse(field, unknownTool(name));
+    return [];
+  };
+  const removeFromTools = (name: string) => {
+    for (const tool of removedBy("tools", name)) {
+      removed.set(tool, name);
+      if (!closed || MCP_NAME.test(tool)) denied.add(tool);
     }
   };
 
   for (const entry of entries) {
     const name = isArrayModifier(entry) ? entry.slice(1).trim() : entry;
-    if (entry.startsWith("-")) exclude("tools", name);
+    if (entry.startsWith("-")) removeFromTools(name);
     else if (entry.startsWith("+") && !closed && !isOwn(name))
       refuse(
         "tools",
@@ -215,7 +241,13 @@ function selectTools(
       );
     else grant(name);
   }
-  // An overlay's removal that missed its entry (`-Bash` on a base that lists bash) ends up here.
+  // An overlay's removals are gone from the composed lists. One that matched a name Claude Code does
+  // not have (a pi extension's tool) did its work; any other must hold for the tool it means.
+  const edits = removals.filter(
+    ({ name, matched }) => !matched || CLAUDE_TOOLS.includes(claudeTool(name)),
+  );
+  for (const edit of edits) if (edit.field === "tools") removeFromTools(edit.name);
+  // `-Bash` on a base that lists bash ends up here.
   for (const [tool, name] of removed)
     if (granted.has(tool))
       refuse(
@@ -228,13 +260,29 @@ function selectTools(
       `it removes every built-in tool, and tools grants ${[...granted].join(", ")}, which are built in to Claude Code. Remove tools, or remove noBuiltinTools and list the tools by plain name.`,
     );
   for (const name of normalizedToolNames(frontmatter.excludeTools))
-    if (isArrayModifier(name))
+    for (const tool of removedBy("excludeTools", name)) {
+      excluded.add(tool);
+      granted.delete(tool);
+      if (!closed || MCP_NAME.test(tool)) denied.add(tool);
+    }
+  for (const { field, name } of edits) {
+    if (field !== "excludeTools") continue;
+    const tool = claudeTool(name);
+    if (excluded.has(tool))
       refuse(
         "excludeTools",
-        `${JSON.stringify(name)} matches no entry of the definition it edits. Spell the tool as that definition does, or remove the entry.`,
+        `${JSON.stringify(`-${name}`)} does not lift the exclusion of ${tool}. Spell the tool as the definition it edits does.`,
       );
-    else exclude("excludeTools", name);
+    else if (!CLAUDE_TOOLS.includes(tool) && !MCP_NAME.test(tool))
+      refuse("excludeTools", unknownTool(name));
+  }
   if (closed ? !granted.has("Artifact") : denied.has("Artifact")) denied.add(ARTIFACTS_SERVER);
+  if (closed)
+    for (const name of [
+      ...BUILT_IN_SERVERS,
+      ...RETURNING_TOOLS.filter((tool) => !granted.has(tool)),
+    ])
+      denied.add(name);
   return { ...(closed ? { available: [...granted] } : {}), denied: [...denied] };
 }
 
@@ -332,7 +380,7 @@ function resolveFields(
     const reason = FIELD_RULES[field](input);
     if (reason !== undefined) refuse(field, reason);
   }
-  return { problems, tools: selectTools(frontmatter, requiredTools, refuse) };
+  return { problems, tools: selectTools(definition, requiredTools, refuse) };
 }
 
 /** Every reason a `harness: claude` definition cannot be launched as written; empty for others. */
@@ -380,7 +428,7 @@ export function claudeLaunchArgs(
   if (tools.available) {
     // --tools decides which built-in tools exist. --allowedTools lets them run unasked, as in pi:
     // nobody answers a prompt in the child. dontAsk turns every other prompt into a denial that
-    // the child can report. --tools leaves the browser tools, so --no-chrome turns those off.
+    // the child can report. --no-chrome turns the browser tools off.
     args.push("--tools", tools.available.join(","));
     if (tools.available.length > 0) args.push("--allowedTools", tools.available.join(","));
     args.push("--permission-mode", "dontAsk", "--no-chrome");

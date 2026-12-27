@@ -5,6 +5,7 @@ import type {
   ApprovalExpansion,
   DefinitionFrontmatter,
   DefinitionSummary,
+  ListRemoval,
   OwnerTools,
   ResolvedDefinition,
 } from "../ports/definitions.ts";
@@ -262,22 +263,6 @@ function approvalPolicy(
   return { wildcard, names: [...names], except: wildcard ? [...except] : [] };
 }
 
-/**
- * `-name` entries that removed nothing, because the list being edited spells the tool another way or
- * does not have it. pi ignores them. Claude Code tools go by two names (`bash`, `Bash`), so there an
- * ignored removal could leave the tool in place.
- */
-function unmatchedRemovals(base: readonly string[], entries: readonly string[]): string[] {
-  const plain = entries.filter((entry) => !isArrayModifier(entry));
-  const present = new Set([
-    ...(plain.length > 0 ? plain : base),
-    ...entries.filter((entry) => entry[0] === "+").map((entry) => entry.slice(1).trim()),
-  ]);
-  return entries
-    .filter((entry) => entry[0] === "-" && !present.has(entry.slice(1).trim()))
-    .map((entry) => `-${entry.slice(1).trim()}`);
-}
-
 /** Overlay `override` on `base`: plain fields replace, list fields may use +name / -name edits. */
 export function composeFrontmatter(
   base: DefinitionFrontmatter | undefined,
@@ -308,8 +293,6 @@ export function composeFrontmatter(
         effective.tools = entries.every(isArrayModifier)
           ? entries
           : applyArrayModifiers([], entries);
-        if (effective.harness === "claude" && !entries.every(isArrayModifier))
-          effective.tools.push(...unmatchedRemovals([], entries));
         continue;
       }
       const inheritedTools = normalizedToolNames(baseEntries);
@@ -320,19 +303,46 @@ export function composeFrontmatter(
       }
     }
     const inherited = field === "tools" ? normalizedToolNames(baseEntries) : (baseEntries ?? []);
-    const edited = applyArrayModifiers(inherited, entries);
-    effective[field] = edited;
-    // Kept for claude-launch-args.ts, which knows both names and refuses what it cannot apply.
-    if (effective.harness === "claude" && (field === "tools" || field === "excludeTools")) {
-      const unmatched = unmatchedRemovals(inherited, entries);
-      // Only removals would read as edits of the default set: the list was closed and stays closed.
-      if (field === "tools" && edited.length === 0 && unmatched.length > 0)
-        effective.noTools = true;
-      edited.push(...unmatched);
-    }
+    effective[field] = applyArrayModifiers(inherited, entries);
   }
   return effective;
 }
+
+/**
+ * The `-name` edits behind the composed `tools` and `excludeTools` lists, layer by layer. The lists
+ * alone cannot show one that matched nothing, and which names mean the same tool depends on the
+ * harness, which a later layer may still set. pi does not read this; claude-launch-args.ts does.
+ */
+export function composeRemovals(
+  base: AgentDefinition | undefined,
+  override: DefinitionFrontmatter,
+): ListRemoval[] {
+  let removals = [...(base?.removals ?? [])];
+  for (const field of ["tools", "excludeTools"] as const) {
+    if (override[field] === undefined) continue;
+    const entries = normalizedToolNames(override[field]);
+    const inherited = normalizedToolNames(base?.frontmatter[field]);
+    const plain = entries.filter((entry) => !isArrayModifier(entry));
+    const replaces = plain.length > 0 || entries.length === 0;
+    if (replaces) removals = removals.filter((removal) => removal.field !== field);
+    // Edits of the default set stay in `tools` itself.
+    else if (field === "tools" && inherited.every(isArrayModifier) && !isClosedEmpty(base))
+      continue;
+    const present = new Set(replaces ? plain : inherited);
+    for (const entry of entries.filter(isArrayModifier)) {
+      const name = entry.slice(1).trim();
+      removals = removals.filter((removal) => removal.field !== field || removal.name !== name);
+      if (entry[0] === "+") present.add(name);
+      else removals.push({ field, name, matched: present.delete(name) });
+    }
+  }
+  return removals;
+}
+
+/** `tools: []`, which grants nothing, as opposed to no `tools` field. */
+const isClosedEmpty = (definition: AgentDefinition | undefined): boolean =>
+  definition?.frontmatter.tools !== undefined &&
+  normalizedToolNames(definition.frontmatter.tools).length === 0;
 
 const approvalPolicyOf = (frontmatter: DefinitionFrontmatter): ApprovalPolicy =>
   approvalPolicy(undefined, frontmatter.approvalTools ?? []);

@@ -511,6 +511,23 @@ test("list warns about a claude definition that cannot launch, and plan refuses 
   assert.equal(good.inheritedModel?.("openai/gpt-5"), undefined);
 });
 
+test("a tool removal holds when the harness is set in another layer", async (t) => {
+  const fx = await fixture(t);
+  const launch = async (project: string, global: string, bundled: string) => {
+    await put(fx.bundled, "h.md", md(`name: h\n${bundled}`));
+    await put(fx.global, "h.md", md(`name: h\n${global}`));
+    await put(fx.project, "h.md", md(`name: h\n${project}`));
+    return fx.catalog.plan((await fx.catalog.get("h", fx.dir))!, { cwd: fx.dir });
+  };
+  const list = "tools: [read, bash]";
+  await assert.rejects(launch("harness: claude", 'tools: ["-Bash"]', list), /grants Bash/);
+  await assert.rejects(launch('tools: ["-Bash"]', "harness: claude", list), /grants Bash/);
+  const removed = await launch("harness: claude", 'tools: ["-bash"]', list);
+  assert.equal(removed.args[removed.args.indexOf("--tools") + 1], "Read");
+  const pi = await launch("harness: pi", 'tools: ["-Bash"]', `harness: claude\n${list}`);
+  assert.match(pi.args[pi.args.indexOf("--tools") + 1]!, /^read,bash(,|$)/);
+});
+
 // -- approvalTools: ["*"] (#377) -------------------------------------------------------------------
 
 const toolsArg = (args: readonly string[]) => args[args.indexOf("--tools") + 1]!.split(",");

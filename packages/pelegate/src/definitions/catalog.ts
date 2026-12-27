@@ -22,6 +22,7 @@ import {
   asLeaf,
   bodyModeOf,
   composeFrontmatter,
+  composeRemovals,
   contextInheritance,
   definitionEnabled,
   expandApprovalTools,
@@ -190,6 +191,7 @@ export function createDefinitionCatalog(options: DefinitionCatalogOptions): Defi
             base ? overrideFrontmatter : definition.frontmatter,
             definition.name,
           ),
+          removals: composeRemovals(base, overrideFrontmatter),
           body: base
             ? mergeBody(base.body, definition.body, bodyModeOf(definition.frontmatter))
             : definition.body,
