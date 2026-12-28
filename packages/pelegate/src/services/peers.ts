@@ -135,6 +135,8 @@ class Run {
   labelHealthy = false;
   labeling?: Promise<void>;
   labelProblem?: string;
+  coreMarkProblem?: string;
+  cleanupProblems = new Set<string>();
   gcRunning = false;
   attempts = new Map<string, number>();
   /** Records delivered whose processed mark is being saved or could not be saved yet. */
@@ -331,7 +333,7 @@ export class PeerServiceImpl implements PeerService {
 
   async #collectGarbage(
     signal: AbortSignal | undefined,
-    includeSelf: boolean,
+    includeSelf: boolean | (() => boolean),
   ): Promise<Outcome<PeerGcReport>> {
     return traced(this.#d, "peers", "gc", async () => {
       const unavailable = this.#unavailable();
@@ -345,7 +347,10 @@ export class PeerServiceImpl implements PeerService {
       } catch (error) {
         return hcFailure("server.status", error);
       }
-      const unmarked = includeSelf ? collector.markCore(identity.sessionId, coreId) : undefined;
+      // The label can fail while serverStatus is in flight. Check its current state at the
+      // write, not the snapshot from when this sweep started (#460).
+      const shouldMarkSelf = typeof includeSelf === "function" ? includeSelf() : includeSelf;
+      const unmarked = shouldMarkSelf ? collector.markCore(identity.sessionId, coreId) : undefined;
       const live = new Set(peers.value.all.map((p) => p.sessionId));
       live.add(identity.sessionId);
       const now = clock.now();
@@ -371,7 +376,7 @@ export class PeerServiceImpl implements PeerService {
     if (run.guard.disposed || run.gcRunning) return;
     run.gcRunning = true;
     try {
-      const outcome = await this.#collectGarbage(run.guard.signal, run.labelHealthy);
+      const outcome = await this.#collectGarbage(run.guard.signal, () => run.labelHealthy);
       if (run.guard.disposed) return;
       if (!outcome.ok) {
         this.#d.logger.warn("peer cleanup skipped; it is retried at the next interval", {
@@ -380,8 +385,10 @@ export class PeerServiceImpl implements PeerService {
         });
         return;
       }
-      for (const issue of outcome.value.issues)
-        this.#d.notifier.alert(inlineText(issue), "warning");
+      const currentProblems = new Set(outcome.value.issues);
+      for (const issue of currentProblems)
+        if (!run.cleanupProblems.has(issue)) this.#d.notifier.alert(inlineText(issue), "warning");
+      run.cleanupProblems = currentProblems;
     } finally {
       run.gcRunning = false;
     }
@@ -414,7 +421,7 @@ export class PeerServiceImpl implements PeerService {
       if (run.guard.disposed) return;
       run.labelHealthy = false;
       const unmarked = this.#d.collector.unmarkCore(identity.sessionId);
-      if (unmarked !== undefined) notifier.alert(inlineText(unmarked), "warning");
+      this.#reportCoreMarkProblem(run, unmarked);
       const message = errorText(error);
       logger.warn("peers: could not label this terminal", { terminal, error: message });
       if (run.labelProblem !== message) {
@@ -434,6 +441,34 @@ export class PeerServiceImpl implements PeerService {
     }
     run.labelled = true;
     run.labelHealthy = true;
+    await this.#refreshCoreMark(run);
+  }
+
+  async #refreshCoreMark(run: Run): Promise<void> {
+    const { hc, identity, collector, logger } = this.#d;
+    try {
+      const { core } = await hc.serverStatus(run.guard.signal);
+      if (run.guard.disposed || !run.labelHealthy) return;
+      this.#reportCoreMarkProblem(run, collector.markCore(identity.sessionId, core.id));
+    } catch (error) {
+      if (run.guard.disposed || !run.labelHealthy) return;
+      // A stale mark is more dangerous than no mark: unknown-core inboxes get the longer
+      // retention. The next healthy sweep can mark this session again.
+      this.#reportCoreMarkProblem(run, collector.unmarkCore(identity.sessionId));
+      logger.warn("peers: could not refresh this terminal's core mark", {
+        error: errorText(error),
+      });
+    }
+  }
+
+  #reportCoreMarkProblem(run: Run, problem: string | undefined): void {
+    if (problem === undefined) {
+      run.coreMarkProblem = undefined;
+      return;
+    }
+    if (run.coreMarkProblem === problem) return;
+    run.coreMarkProblem = problem;
+    this.#d.notifier.alert(inlineText(problem), "warning");
   }
 
   async #unlabel(): Promise<void> {
