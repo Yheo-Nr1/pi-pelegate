@@ -309,7 +309,11 @@ export interface AgentState {
     requestId: string;
     acceptedAt: number;
     settledAt?: number;
+    /** Interrupts whose texts are sent along with this one's, oldest first (#160). */
+    earlier?: string[];
   };
+  /** A message to the owner about a dropped interrupt that is still to be written (#468). */
+  interruptNotice?: { requestId: string; text: string };
   lastAck?: {
     recordId: string;
     accepted: boolean;
@@ -317,6 +321,13 @@ export interface AgentState {
     message?: string;
     acknowledgedAt: number;
   };
+  /**
+   * The last request, steer, reply or interrupt the child accepted, in sequence order (#466).
+   * `lastAck` moves on to refusals and approval answers, which say nothing about earlier records.
+   */
+  lastSequencedId?: string;
+  /** The `attach_handoff` selection for the active request, kept for a restart (#35). */
+  handoffSelection?: { requestId: string; bindings: ResultBinding[] };
   resultError?: {
     code: "write_failure";
     message: string;

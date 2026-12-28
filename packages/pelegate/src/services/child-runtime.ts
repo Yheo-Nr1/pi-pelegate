@@ -134,6 +134,12 @@ export interface RetirementHost {
   guidanceVisible(customType: string, sessionId: string): boolean;
 }
 
+const NOTICE_BACKOFF = 2; // pelegate-protocol: growth of the delay between failed notice writes
+/** How to send a lost interrupt again. Read at any later time, by the owner of either harness. */
+const RESEND =
+  "with interrupt_agent while the request is open, or as a new request with resume_agent (delegate_agent for a Claude Code agent, which cannot be resumed) once it has ended";
+const SELECTION_STATE_DIVISOR = 2; // pelegate-protocol: the handoff selection's share of state.json, the rest stays for the runtime
+
 /** The mailbox record version this build reads and writes (ports/records.ts `RecordVersion`). */
 const RECORD_VERSION = 1;
 
@@ -242,6 +248,19 @@ function without(state: AgentState, ...keys: StateKey[]): AgentState {
   return copy as unknown as AgentState;
 }
 
+/**
+ * `notice` together with one still owed, so that neither replaces the other. A text already owed is
+ * not repeated, which bounds the result: the notices differ only in a few fixed sentences.
+ */
+function owedNotice(
+  state: AgentState,
+  notice: NonNullable<AgentState["interruptNotice"]>,
+): NonNullable<AgentState["interruptNotice"]> {
+  const owed = state.interruptNotice?.text;
+  if (owed === undefined) return notice;
+  return { ...notice, text: owed.includes(notice.text) ? owed : `${owed}\n\n${notice.text}` };
+}
+
 interface PendingResult {
   draft: ResultDraft;
   record: ResultRecord;
@@ -252,6 +271,10 @@ interface PendingResult {
 
 interface LiveInterrupt {
   recordId: string;
+  requestId: string;
+  /** The interrupts before `recordId` whose texts `text` also holds, oldest first. */
+  earlier: string[];
+  /** Every interrupt text not yet sent, oldest first, joined (#160). */
   text: string;
   attempts: number;
   /** The continuation text reached the session; it must never be sent again. */
@@ -309,7 +332,13 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
   #nudgedRequestId: string | undefined;
   #pending: PendingResult | undefined;
   #interrupt: LiveInterrupt | undefined;
-  #selection: { requestId: string; bindings: ResultBinding[] } | undefined;
+  /** The dropped-interrupt notice this process wrote, should clearing it from the state fail. */
+  #noticeWritten: string | undefined;
+  #noticeSending: Promise<void> | undefined;
+  /** The owed notice that last failed: warned about once, and tried again with a growing delay. */
+  #noticeRetry: { text: string; delay: number; timer: TimerHandle } | undefined;
+  /** The last run that ended by itself with an interrupt's text still to be sent (#478). */
+  #endedRun: Parameters<Parameters<ChildSession["onSettled"]>[0]>[0] | undefined;
   readonly #injected = new Set<string>();
   readonly #processed = new Set<string>();
   /**
@@ -761,6 +790,7 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
         existing.activeRequestId !== undefined && this.#resultLogged(existing.activeRequestId)
           ? existing.activeRequestId
           : undefined;
+      const notice = this.#droppedInterruptNotice(existing, existing.resultError !== undefined);
       this.#mutate((s) => {
         let next: AgentState = {
           ...s,
@@ -791,11 +821,15 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
         else if (next.resultError && next.activeRequestId)
           next = {
             ...without(next, "activeRequestId", "pendingAskId", "pendingInterrupt"),
+            ...(notice ? { interruptNotice: owedNotice(next, notice) } : {}),
             lifecycle: "settled",
           };
         else if (next.pendingInterrupt)
           // A restored marker is not authority to replace the run (herdsman); the owner may resend.
-          next = without(next, "pendingInterrupt");
+          next = {
+            ...without(next, "pendingInterrupt"),
+            ...(notice ? { interruptNotice: owedNotice(next, notice) } : {}),
+          };
         // A call an earlier process held is gone with it: withdrawn, so a late answer is stale.
         if (next.pendingApproval)
           next = {
@@ -898,6 +932,102 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
       this.#changed();
       return { status: "failed", message: failure.message, action: failure.action };
     }
+  }
+
+  /**
+   * The start drops an interrupt an earlier process had not finished and does not replay it (below),
+   * so the owner is told (#468): this is the message, kept in the state until it is written. Not for
+   * a record still unmarked, which is delivered again, unless marked ones had their texts with it.
+   */
+  #droppedInterruptNotice(
+    state: AgentState,
+    closing: boolean,
+    why = "This agent restarted while your interrupt was pending.",
+  ): AgentState["interruptNotice"] {
+    const marker = state.pendingInterrupt;
+    if (!marker) return undefined;
+    try {
+      // Nothing is delivered again for a request that is being closed, marked or not.
+      const marked = (id: string) =>
+        closing || this.#deps.store.isProcessed(this.#mailbox, "child", id);
+      const redelivered = !marked(marker.recordId);
+      const earlier = (marker.earlier ?? []).filter(marked);
+      if (redelivered && earlier.length === 0) return undefined;
+      // `settledAt` is written just before the send, so with it the send may have happened, and a
+      // host that queues texts on disk (Claude Code) may still deliver it.
+      const unsent = marker.settledAt === undefined;
+      const fate = unsent ? "was not delivered" : "may not have been delivered";
+      const lost = redelivered
+        ? `The latest one is delivered again if the request is still open, but the text of each earlier one ${fate}.`
+        : `Its text ${fate}.${earlier.length > 0 ? " The same holds for the earlier interrupts sent with it." : ""}`;
+      // Read at any later time: the request may have ended by then.
+      const action = unsent
+        ? `It is not replayed. If it still applies, send it again: ${RESEND}.`
+        : `It is not sent again, but a copy already handed to the session may still arrive: check with inspect_agent before you send it again, ${RESEND}.`;
+      return {
+        requestId: marker.requestId,
+        text: `${why} ${lost} ${action}`,
+      };
+    } catch (error) {
+      this.#deps.logger.warn(
+        "child-runtime: whether an interrupt was dropped could not be read, so the owner is not told; send the interrupt again",
+        { recordId: marker.recordId, error: errorText(error) },
+      );
+      return undefined;
+    }
+  }
+
+  /**
+   * Writes the owed notice. A failure leaves it in the state for the next pass or start and holds
+   * nothing else up. A clear that fails after the write repeats the message at most once per process.
+   */
+  #sendInterruptNotice(notice: NonNullable<AgentState["interruptNotice"]>): Promise<void> {
+    // A pass and a settle may both find it owed: it is written by one of them.
+    return (this.#noticeSending ??= this.#writeNotice(notice).finally(
+      () => (this.#noticeSending = undefined),
+    ));
+  }
+
+  async #writeNotice(notice: NonNullable<AgentState["interruptNotice"]>): Promise<void> {
+    const failed = this.#noticeRetry?.text === notice.text ? this.#noticeRetry : undefined;
+    try {
+      if (this.#noticeWritten !== notice.text) {
+        await this.#tellOwner(notice.text, notice.requestId);
+        this.#noticeWritten = notice.text;
+      }
+      // A notice added during the write is in the same field and still owed.
+      let added = false;
+      this.#mutate((s) => {
+        added = s.interruptNotice !== undefined && s.interruptNotice.text !== notice.text;
+        return added ? s : without(s, "interruptNotice");
+      });
+      // Only a clear that failed needs it: the same text may be owed again later.
+      this.#noticeWritten = undefined;
+      this.#noticeRetry?.timer.cancel();
+      this.#noticeRetry = undefined;
+      if (added) this.#scheduleRetry();
+    } catch (error) {
+      if (!failed)
+        this.#deps.logger.warn(
+          "child-runtime: the owner could not yet be told that an interrupt was dropped; it is tried again, or send the interrupt again",
+          { requestId: notice.requestId, error: errorText(error) },
+        );
+      this.#retryNotice(notice.text, failed?.delay);
+    }
+  }
+
+  /**
+   * An idle child may see no other wake. The delay doubles up to the health scan's interval; a pass
+   * that another wake starts still tries at once.
+   */
+  #retryNotice(text: string, last: number | undefined): void {
+    const first = this.#settings.mailbox.childRetryMs;
+    const delay =
+      last === undefined
+        ? first
+        : Math.min(last * NOTICE_BACKOFF, Math.max(first, this.#settings.health.staleScanMs));
+    this.#noticeRetry?.timer.cancel();
+    this.#noticeRetry = { text, delay, timer: this.#guard.setTimeout(() => this.#tick(), delay) };
   }
 
   #refuse(message: string, action: string): ChildStartup {
@@ -1392,6 +1522,7 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
     }
     const state = this.#readState();
     if (!state) return;
+    if (state.interruptNotice) await this.#sendInterruptNotice(state.interruptNotice);
     // Names only (#175): a directory listing per kind, no record file opened. A record already
     // marked processed (by this process or on disk) is never read again, so a pass costs the listing
     // plus the reads of what is new, not of every retained steer. There is no cursor, so a record
@@ -1577,6 +1708,11 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
     };
   }
 
+  /** The state fields for accepting a record of a kind that is delivered in sequence order. */
+  #sequenced(recordId: string): Pick<AgentState, "lastAck" | "lastSequencedId"> {
+    return { lastAck: this.#ack(recordId, true), lastSequencedId: recordId };
+  }
+
   /** A record that refers to something that is no longer current: acknowledged as refused, then done. */
   async #refuseRecord(stored: StoredRecord, state: AgentState): Promise<void> {
     const id = stored.record.id;
@@ -1650,19 +1786,26 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
       case "request": {
         if (!this.#inject(record, "prompt")) return;
         this.#mutate((s) => ({
-          ...without(s, "pendingAskId", "pendingInterrupt", "resultError", "approvalGrants"),
+          ...without(
+            s,
+            "pendingAskId",
+            "pendingInterrupt",
+            "resultError",
+            "approvalGrants",
+            "handoffSelection",
+          ),
           activeRequestId: record.id,
           lifecycle: "accepted",
           lastActivityAt: now,
-          lastAck: this.#ack(record.id, true),
+          ...this.#sequenced(record.id),
         }));
-        this.#selection = undefined;
         this.#askPending = false;
+        this.#endedRun = undefined; // an earlier request's run is never this one's report
         break;
       }
       case "steer": {
         if (!this.#inject(record, "steer")) return;
-        this.#mutate((s) => ({ ...s, lastActivityAt: now, lastAck: this.#ack(record.id, true) }));
+        this.#mutate((s) => ({ ...s, lastActivityAt: now, ...this.#sequenced(record.id) }));
         break;
       }
       case "reply": {
@@ -1671,21 +1814,35 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
           ...without(s, "pendingAskId"),
           lifecycle: "running",
           lastActivityAt: now,
-          lastAck: this.#ack(record.id, true),
+          ...this.#sequenced(record.id),
         }));
         this.#askPending = false;
         break;
       }
       case "interrupt": {
+        // An earlier one still waiting to be continued is marked done with this one in the same
+        // pass, so its text goes along rather than being replaced (#160). Refusing this one
+        // instead would turn away the newer correction.
+        const waiting = this.#interrupt;
+        const carried =
+          waiting && !waiting.sent && waiting.requestId === record.requestId ? waiting : undefined;
+        const earlier = carried ? [...carried.earlier, carried.recordId] : [];
         this.#mutate((s) => ({
           ...s,
-          pendingInterrupt: { recordId: record.id, requestId: record.requestId, acceptedAt: now },
+          pendingInterrupt: {
+            recordId: record.id,
+            requestId: record.requestId,
+            acceptedAt: now,
+            ...(carried ? { earlier } : {}),
+          },
           lastActivityAt: now,
-          lastAck: this.#ack(record.id, true),
+          ...this.#sequenced(record.id),
         }));
         this.#interrupt = {
           recordId: record.id,
-          text: injectedText(record),
+          requestId: record.requestId,
+          earlier,
+          text: (carried ? `${carried.text}\n\n` : "") + injectedText(record),
           attempts: 0,
           sent: false,
           clearAttempts: 0,
@@ -1747,6 +1904,7 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
         // this send never overtakes a launch turn.
         this.#deps.session.sendUserMessage(live.text, "prompt");
         live.sent = true;
+        this.#endedRun = undefined;
       } catch (error) {
         live.attempts++;
         if (live.attempts >= max) {
@@ -1755,7 +1913,11 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
           this.#deps.logger.error("child-runtime: interrupt continuation failed", {
             error: errorText(error),
           });
-          this.#queueFinish({ aborted: true });
+          // Kept: a report that stays held is still the one to hand back should a later
+          // interrupt fail too.
+          if (this.#endedRun)
+            this.#settleWithoutInterrupt(this.#endedRun, live.requestId, errorText(error));
+          else this.#queueFinish({ aborted: true });
           return;
         }
         this.#guard.setTimeout(
@@ -1839,25 +2001,87 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
       return;
     }
     const marker = state.pendingInterrupt;
-    if (marker && this.#interrupt?.recordId === marker.recordId && info.aborted) {
+    // #478: a run that ends normally with the text unsent has not been told yet either: the text is
+    // the next turn, as a steer that waits at the end of a run is, and the result comes after it.
+    const live = this.#interrupt;
+    if (marker && live?.recordId === marker.recordId && (info.aborted || !live.sent)) {
+      this.#endedRun = info.aborted ? undefined : info;
       this.#continueInterrupt();
       return;
     }
-    if (info.aborted && !marker) {
-      // hc's Esc can land before the watcher saw the interrupt record: process it now.
-      const queued = this.#deps.store
-        .list(this.#mailbox, ["interrupt"])
-        .find(
-          (s) => !this.#isProcessed(s.record.id) && s.record.requestId === state.activeRequestId,
-        );
-      if (queued) {
+    if (!marker) {
+      // The run can end, hc's Esc included, before the watcher saw the record: process it now.
+      if (this.#unseenInterrupt(state.activeRequestId, info.aborted)) {
+        this.#endedRun = info.aborted ? undefined : info;
         await this.#tick();
         return;
       }
     }
-    if (this.#deps.shouldDeferSettle?.()) return;
+    if (this.#deps.shouldDeferSettle?.()) {
+      // #478: finished work that is held stays the report if a later interrupt cannot be sent.
+      this.#endedRun = info.aborted ? undefined : info;
+      return;
+    }
     this.#interrupt = undefined;
     await this.#finish(info, state);
+  }
+
+  /** Whether an interrupt for `requestId` is in the mailbox that no pass has delivered yet. */
+  #unseenInterrupt(requestId: string, aborted: boolean): boolean {
+    try {
+      return this.#deps.store
+        .list(this.#mailbox, ["interrupt"])
+        .some((s) => !this.#isProcessed(s.record.id) && s.record.requestId === requestId);
+    } catch (error) {
+      // An aborted run has no result to lose, and settling it would end a request still to continue.
+      if (aborted) throw error;
+      this.#deps.logger.warn(
+        "child-runtime: the interrupts could not be read at the end of a run, so its result is handed back; an interrupt still waiting is refused, and the owner can start a new request",
+        { requestId, error: errorText(error) },
+      );
+      return false;
+    }
+  }
+
+  /**
+   * The text of an interrupt could not be sent after a run that had ended by itself: that run's
+   * result is handed back, as it would have been, and the owner is told the text is not in it.
+   */
+  #settleWithoutInterrupt(
+    ended: Parameters<Parameters<ChildSession["onSettled"]>[0]>[0],
+    requestId: string,
+    cause: string,
+  ): void {
+    const notice = {
+      requestId,
+      text: boundText(
+        `Your interrupt was not applied: its text could not be sent to this agent, and the result of the request is from the run without it. If it still applies, send it again: ${RESEND}. Cause: ${cause}`,
+        this.#settings.mailbox.payloadLimitBytes,
+      ),
+    };
+    try {
+      this.#mutate((s) => ({
+        ...without(s, "pendingInterrupt"),
+        interruptNotice: owedNotice(s, notice),
+      }));
+    } catch (error) {
+      this.#deps.logger.warn(
+        "child-runtime: the owner could not be told that an interrupt was not applied; send it as a new request",
+        { requestId, error: errorText(error) },
+      );
+    }
+    // The notice first: an owner may close this agent as soon as it has the result.
+    this.#chain = this.#chain
+      .then(async () => {
+        const owed = this.#readState()?.interruptNotice;
+        if (owed) await this.#sendInterruptNotice(owed);
+      })
+      .catch((error: unknown) =>
+        this.#deps.logger.error("child-runtime: finishing the request failed", {
+          error: errorText(error),
+        }),
+      );
+    this.#queueSettle(ended);
   }
 
   /** Tells the owner what a turn concluded after the result was already written; no new record kind. */
@@ -1972,7 +2196,8 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
         evidence: this.#deps.evidence,
         logger: this.#deps.logger,
         settings: this.#settings,
-        handoff: this.#selection?.requestId === requestId ? this.#selection.bindings : [],
+        handoff:
+          state.handoffSelection?.requestId === requestId ? state.handoffSelection.bindings : [],
       });
       const now = this.#deps.clock.now();
       const tasks = this.#deps.backgroundTasks?.running() ?? [];
@@ -2029,11 +2254,20 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
       failedAt: this.#deps.clock.now(),
     };
     try {
+      const state = exhausted ? this.#readState() : undefined;
+      const notice =
+        state &&
+        this.#droppedInterruptNotice(
+          state,
+          true,
+          "The result of the request could not be saved while your interrupt was pending.",
+        );
       this.#mutate((s) => ({
         ...(exhausted
           ? without(s, "activeRequestId", "pendingInterrupt", "pendingAskId", "lastActivityAt")
           : s),
         ...(exhausted ? { lifecycle: "settled" as const } : {}),
+        ...(notice ? { interruptNotice: owedNotice(s, notice) } : {}),
         resultError: record,
       }));
     } catch (stateError) {
@@ -2094,7 +2328,6 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
         requestId: pending.record.requestId,
       });
       this.#pending = undefined;
-      this.#selection = undefined;
       this.#changed();
       return;
     }
@@ -2115,6 +2348,7 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
           "lastActivityAt",
           "resultError",
           "backgroundTasks",
+          "handoffSelection",
         ),
         completedRequestId: pending.record.requestId,
         lifecycle: "settled",
@@ -2152,7 +2386,6 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
       }
     }
     this.#pending = undefined;
-    this.#selection = undefined;
     this.#changed();
     await this.#tick();
   }
@@ -2398,11 +2631,40 @@ export class ChildRuntime implements ChildRuntimeService, ToolApprovalGate {
         selected.push(ref);
         bindings.push(binding.value);
       }
-      // TODO(#35): P3. The selection lives in memory, so a /reload between
-      // attach_handoff and the settle drops it. Current behavior: the result then has no handoff.
-      this.#selection = bindings.length > 0 ? { requestId, bindings } : undefined;
+      const saved = this.#saveSelection(requestId, bindings);
+      if (!saved.ok) return saved;
       return ok({ requestId, selected });
     });
+  }
+
+  /** Keeps the selection in state.json, so a /reload before the settle does not drop it (#35). */
+  #saveSelection(requestId: string, bindings: ResultBinding[]): Outcome<true> {
+    const selection = { requestId, bindings };
+    const limit = Math.floor(this.#settings.mailbox.stateLimitBytes / SELECTION_STATE_DIVISOR);
+    const actual = utf8Bytes(JSON.stringify(selection));
+    if (actual > limit)
+      return fail(
+        "too_large",
+        `The selection would take ${actual} bytes of the agent state; the limit is ${limit} bytes.`,
+        "Call attach_handoff again with fewer results; the earlier selection is unchanged.",
+        { limit, actual },
+      );
+    try {
+      this.#mutate((s) => {
+        if (s.activeRequestId !== requestId)
+          throw new Error("the assignment changed while the selection was being saved");
+        return bindings.length > 0
+          ? { ...s, handoffSelection: selection }
+          : without(s, "handoffSelection");
+      });
+    } catch (error) {
+      return fail(
+        "io",
+        `The selection could not be saved: ${errorText(error)}`,
+        "Call attach_handoff again; if it repeats, ask the owner to restart the agent.",
+      );
+    }
+    return ok(true);
   }
 
   async #append<K extends "ask" | "ownerMessage">(
