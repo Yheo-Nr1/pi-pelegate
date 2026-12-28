@@ -24,15 +24,24 @@
 //   cli/child-hook.ts): such a report is then delivered, and holds the result, without a waking one.
 //   A text is "due" when it wakes or a backlog is left; every injection wakes.
 
-import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import type { Clock, Logger, Notifier, OwnerNotice } from "../ports/runtime.ts";
-import { realpathAllowingMissing } from "../store/fs-atomic.ts";
+import {
+  readBoundedRegularFile,
+  realpathAllowingMissing,
+  writeFileAtomically,
+} from "../store/fs-atomic.ts";
 import {
   FileQueue,
+  parseInjection,
   parseOwnerWake,
+  QUEUE_MAX_BYTES,
   type ClaudeQueues,
+  type InjectionRecord,
   type OwnerWakeRecord,
+  type ClaimedEntry,
 } from "./claude-queue.ts";
 
 export { parseOwnerWake, type OwnerWakeRecord };
@@ -85,6 +94,340 @@ export interface ClaudeOwnerNotifierOptions {
   where?: string;
   /** Where `alert` goes (stderr in the CLI). */
   alert(text: string, level: "info" | "warning" | "error"): void;
+}
+
+// What an owner's hooks share about one session, under `<dataRoot>/owner-sessions/<tag>/` (#452):
+//
+// - `peer/`: a queue of the peer messages this session's `hook rewake` took over from the inbox. They
+//   are printed, confirmed and put back exactly like the owner's notices.
+// - `turn-started`, `turn-ended`: when `hook prompt` and `hook stop` last ran. Both together show
+//   that the session's settings register the two hooks, so a printed text can be kept until a
+//   prompt confirms it. Without them it is deleted once it is written, as before those hooks.
+// - `turn-hooks`, `requeued`: the running watch's registration says it has both hooks, so texts are
+//   kept from the first turn on; a text that was queued again cancels that until both marks exist.
+// - `wake-dir`: which wake queue this session reads, for `hook prompt`, which resolves no hc. Only a
+//   watch inside hc writes it, and without it the two hooks write nothing.
+// - `done-<record id>`: a peer message that needs only its processed mark, and the delivery id that
+//   took it, so that what a killed hook left in flight under it is dropped.
+//
+// Beside the session directories, `session-start-<wake queue>` holds when a session last started on
+// that queue: a turn of an earlier session that started before it has ended, whatever its marks say.
+//
+// The marks are written without fsync, because every turn writes them; a lost one only means that
+// the next text is deleted once written.
+
+// TODO(#78): nothing here is collected. Current behavior: every session keeps its directory (marks,
+// `wake-dir`, `done-` records, and the `peer/` entries that a `/clear` left behind) and every wake
+// queue its `session-start-` file, until removed by hand; so do the `full/` copies and the
+// `claude-backlog` record in a queue directory. No hook lists the sessions.
+const SESSIONS_ROOT = "owner-sessions";
+const SESSION_START = "session-start-";
+/** Hex digits of a session's tag, which names its directory and starts its delivery ids. */
+const TAG_DIGITS = 16; // pelegate-protocol: owner session directory and delivery id format
+const ID_RANDOM_DIGITS = 12; // pelegate-protocol: enough to be unique among the entries in flight
+/** How long a printed text may stay unconfirmed, with no turn running, before it is queued again. */
+export const OWNER_REQUEUE_AFTER_MS = 30_000; // pelegate-protocol: bound on Claude Code taking a printed text in
+const RECORD_ID = /^[0-9A-Za-z-]+$/;
+const QUEUE_DIRECTORY = /^[0-9a-f]{64}$/;
+const DONE = "done-";
+const TURN_HOOKS = "turn-hooks";
+const REQUEUED = "requeued";
+const HIGH_SURROGATE_FIRST = 0xd800; // pelegate-protocol: UTF-16 high surrogate range
+const HIGH_SURROGATE_LAST = 0xdbff; // pelegate-protocol: UTF-16 high surrogate range
+
+/** Saves `text` under `directory`, once, and says in a sentence where, or why it could not. */
+function keepWhole(directory: string, text: string): string {
+  const digest = createHash("sha256").update(text).digest("hex").slice(0, TAG_DIGITS);
+  const path = join(directory, `${digest}.txt`);
+  try {
+    mkdirSync(directory, { recursive: true, mode: 0o700 }); // pelegate-protocol: owner-only directory mode
+    if (!existsSync(path)) writeFileAtomically(path, text);
+    return `The whole text is in ${path}; read that file.`;
+  } catch (error) {
+    const cause = (error instanceof Error ? error.message : String(error)).replaceAll("\n", " ");
+    return `No full copy could be saved: ${cause} Action: check that ${directory} is writable and has space; for the rest, inspect the agent or ask the sender to send it again.`;
+  }
+}
+
+/** The start of a text that is over `max`, and where the rest is; `max` characters at most. */
+export function shortened(text: string, max: number, whole: string): string {
+  const note = `\n\n[pelegate: this text is ${text.length} characters, over the ${max} that one delivery carries, so it was cut here. ${whole}]`;
+  const close = "\n</pelegate>";
+  let end = Math.max(0, max - note.length - close.length);
+  const last = text.charCodeAt(end - 1);
+  if (last >= HIGH_SURROGATE_FIRST && last <= HIGH_SURROGATE_LAST) end -= 1;
+  const start = text.slice(0, end);
+  // Relayed bodies have their tags escaped, so these are the envelope's own.
+  const open = start.split("<pelegate ").length > start.split("</pelegate>").length;
+  return `${start}${open ? close : ""}${note}`;
+}
+
+function readText(path: string): string | undefined {
+  try {
+    return readBoundedRegularFile(path, QUEUE_MAX_BYTES).bytes.toString("utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function filesIn(directory: string): string[] {
+  try {
+    return readdirSync(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+/** A queue of one session or terminal, as recovery and confirmation use it. */
+type OwnerQueue = Pick<
+  FileQueue<OwnerWakeRecord>,
+  "acknowledge" | "requeue" | "recoverClaims" | "has" | "directory"
+>;
+
+export class OwnerSession {
+  readonly tag: string;
+  readonly directory: string;
+  readonly peer: FileQueue<InjectionRecord>;
+  readonly #root: string;
+
+  constructor(dataRoot: string, sessionId: string, warn?: (message: string) => void) {
+    this.tag = createHash("sha256").update(sessionId).digest("hex").slice(0, TAG_DIGITS);
+    this.#root = join(dataRoot, SESSIONS_ROOT);
+    this.directory = join(this.#root, this.tag);
+    const expected = join(realpathAllowingMissing(dataRoot), SESSIONS_ROOT);
+    if (realpathAllowingMissing(this.#root) !== expected)
+      throw new Error(
+        `The owner session root ${this.#root} resolves outside the data root (${expected}), so it is not used. Action: remove the link or directory at ${this.#root}; the next hook creates it again.`,
+      );
+    this.peer = new FileQueue({
+      directory: join(this.directory, "peer"),
+      parse: parseInjection,
+      anchor: dataRoot,
+      ...(warn ? { warn } : {}),
+    });
+  }
+
+  newDeliveryId(): string {
+    return this.tag + randomUUID().replaceAll("-", "").slice(0, ID_RANDOM_DIGITS);
+  }
+
+  /**
+   * Called by `hook rewake` inside hc before it waits. A SessionStart (`source`, except `compact`)
+   * is a new Claude process or conversation: what earlier hooks proved about this session no longer
+   * holds, and the turns of the others on this wake queue no longer count as running.
+   * `registered`: the registration that started this watch also has the two turn hooks.
+   */
+  begin(wakeDirectory: string, source: string | undefined, now: number, registered = false): void {
+    mkdirSync(this.directory, { recursive: true, mode: 0o700 }); // pelegate-protocol: owner-only directory mode
+    const name = basename(wakeDirectory);
+    this.#write(join(this.directory, "wake-dir"), name);
+    if (registered) this.#write(join(this.directory, TURN_HOOKS), "1");
+    else rmSync(join(this.directory, TURN_HOOKS), { force: true });
+    if (source === undefined || source === "compact") return;
+    this.#forgetHooks(this.tag);
+    rmSync(join(this.directory, REQUEUED), { force: true });
+    this.#write(join(this.#root, SESSION_START + name), String(now));
+  }
+
+  /** The name of the wake queue directory this session's `hook rewake` last read. */
+  wakeQueueName(): string | undefined {
+    return this.#wakeName(this.tag);
+  }
+
+  /** `hook prompt` and `hook stop`: nothing is written for a session no watch served inside hc. */
+  noteTurn(edge: "started" | "ended", at: number): void {
+    if (this.wakeQueueName() === undefined) return;
+    this.#write(join(this.directory, `turn-${edge}`), String(at));
+  }
+
+  /** Whether both confirming hooks have run since this session started, or are registered. */
+  confirms(): boolean {
+    return (
+      (this.#time(this.tag, "started") !== undefined &&
+        this.#time(this.tag, "ended") !== undefined) ||
+      this.#registered(this.tag)
+    );
+  }
+
+  /**
+   * Puts back what dead hooks had claimed, and the texts no prompt confirmed within
+   * `OWNER_REQUEUE_AFTER_MS` of their print and of the printing session's last turn end. A text put
+   * back withdraws that session's marks and registration, so it is deleted once written and repeats
+   * only once, whichever of the two hooks is missing.
+   */
+  recover(now: number, wake: OwnerQueue | undefined): void {
+    for (const record of this.delivered()) this.#dropConfirmed(record, wake);
+    const overdue = (since: number, id: string): boolean => {
+      const tag = id.slice(0, TAG_DIGITS);
+      const started = this.#time(tag, "started");
+      const ended = this.#time(tag, "ended");
+      // Before the first turn end, only the registration says that one will be recorded.
+      const running =
+        started !== undefined && (ended === undefined ? this.#registered(tag) : started > ended);
+      // Another session's turn is over if a session has started on its wake queue since.
+      if (running && (tag === this.tag || started > this.#sessionStart(tag))) return false;
+      if (now - Math.max(since, ended ?? 0) < OWNER_REQUEUE_AFTER_MS) return false;
+      this.#forgetHooks(tag);
+      if (existsSync(join(this.#root, tag, TURN_HOOKS)))
+        this.#write(join(this.#root, tag, REQUEUED), "1");
+      return true;
+    };
+    for (const queue of [this.peer, wake]) {
+      queue?.recoverClaims();
+      queue?.requeue(overdue);
+    }
+  }
+
+  /**
+   * `queue` as one delivery of at most `max` characters reads it (#480): a longer text is cut to
+   * its start and says where the whole text is, or that it could not be saved. Never a reason to
+   * hold back the delivery: what waits behind it would wait with it.
+   */
+  bounded<T extends { text: string }>(queue: FileQueue<T>, max: number) {
+    // By entry name, so that a waiting entry is hashed and saved once, not at every poll.
+    const cuts = new Map<string, string>();
+    return {
+      list: () =>
+        queue.list().map(({ name, value }) => {
+          if (value.text.length <= max) return { name, value };
+          let text = cuts.get(name);
+          if (text === undefined) {
+            const whole = keepWhole(join(queue.directory, "full"), value.text);
+            cuts.set(name, (text = shortened(value.text, max, whole)));
+          }
+          return { name, value: { ...value, text } };
+        }),
+      claim: (name: string) => queue.claim(name),
+      release: (entry: ClaimedEntry, outcome: "delivered" | "restore") =>
+        queue.release(entry, outcome),
+      launch: (entry: ClaimedEntry, id: string, since: number) => queue.launch(entry, id, since),
+    };
+  }
+
+  /**
+   * Whether a delivery left texts behind for its size; they then go out without a waking one. The
+   * record stands in the wake queue's directory, so that a watch outside hc keeps nothing here.
+   */
+  backlog(wake: OwnerQueue) {
+    const marker = join(wake.directory, "claude-backlog");
+    return {
+      left: () => {
+        if (readText(marker) === undefined) return false;
+        if (this.peer.has(() => true) || wake.has(() => true)) return true;
+        rmSync(marker, { force: true });
+        return false;
+      },
+      note: () => {
+        mkdirSync(wake.directory, { recursive: true, mode: 0o700 }); // pelegate-protocol: owner-only directory mode
+        this.#write(marker, "1");
+      },
+    };
+  }
+
+  /** Deletes what is in flight under the delivery ids that are `arrived`. */
+  confirm(arrived: (id: string) => boolean, wake: OwnerQueue | undefined): void {
+    // The records of what is left to mark first: after a kill between the two, `recover` or
+    // `marked` drops what they name.
+    for (const { id, value } of this.peer.inFlight(arrived))
+      if (value.id !== undefined && RECORD_ID.test(value.id))
+        this.#write(join(this.directory, DONE + value.id), id);
+    this.peer.acknowledge(arrived);
+    wake?.acknowledge(arrived);
+  }
+
+  /** The peer messages that were delivered and still need their processed mark. */
+  delivered(): string[] {
+    return filesIn(this.directory)
+      .filter((name) => name.startsWith(DONE))
+      .map((name) => name.slice(DONE.length));
+  }
+
+  /** Whether the peer message `id` is already on its way or through. */
+  holds(id: string): boolean {
+    return this.delivered().includes(id) || this.peer.has((value) => value.id === id);
+  }
+
+  /** The processed mark of `id` is saved, so its record goes. */
+  marked(id: string, wake: OwnerQueue | undefined): void {
+    this.#dropConfirmed(id, wake);
+    rmSync(join(this.directory, DONE + id), { force: true });
+  }
+
+  #dropConfirmed(record: string, wake: OwnerQueue | undefined): void {
+    const delivery = readText(join(this.directory, DONE + record));
+    if (delivery === undefined || delivery === "") return;
+    const confirmed = (id: string) => id === delivery;
+    this.peer.acknowledge(confirmed);
+    wake?.acknowledge(confirmed);
+  }
+
+  #wakeName(tag: string): string | undefined {
+    const name = readText(join(this.#root, tag, "wake-dir"));
+    return name !== undefined && QUEUE_DIRECTORY.test(name) ? name : undefined;
+  }
+
+  /** When a session last started on the wake queue of `tag`'s session. */
+  #sessionStart(tag: string): number {
+    const name = this.#wakeName(tag);
+    const at = name === undefined ? undefined : readText(join(this.#root, SESSION_START + name));
+    return Number(at ?? Number.NEGATIVE_INFINITY);
+  }
+
+  #write(path: string, content: string): void {
+    writeFileSync(path, content, { mode: 0o600 }); // pelegate-protocol: owner-only file mode
+  }
+
+  #time(tag: string, edge: "started" | "ended"): number | undefined {
+    const at = Number(readText(join(this.#root, tag, `turn-${edge}`)) || Number.NaN);
+    return Number.isFinite(at) ? at : undefined;
+  }
+
+  #registered(tag: string): boolean {
+    const directory = join(this.#root, tag);
+    return existsSync(join(directory, TURN_HOOKS)) && !existsSync(join(directory, REQUEUED));
+  }
+
+  #forgetHooks(tag: string): void {
+    for (const edge of ["started", "ended"])
+      rmSync(join(this.#root, tag, `turn-${edge}`), { force: true });
+  }
+}
+
+/**
+ * An owner's `hook prompt`: records that a turn started, then deletes the texts in flight whose
+ * delivery id the prompt holds. It does nothing for a session no watch ever served.
+ */
+export function ownerPrompt(o: {
+  dataRoot: string;
+  sessionId: string;
+  prompt: string;
+  now: number;
+  warn(message: string): void;
+}): void {
+  const session = new OwnerSession(o.dataRoot, o.sessionId, o.warn);
+  try {
+    session.noteTurn("started", o.now);
+  } finally {
+    // The text is in the conversation whether or not the turn could be marked.
+    const name = session.wakeQueueName();
+    const wake =
+      name === undefined
+        ? undefined
+        : new FileQueue({
+            directory: join(o.dataRoot, WAKE_ROOT, name),
+            parse: parseOwnerWake,
+            anchor: o.dataRoot,
+            warn: o.warn,
+          });
+    session.confirm((id) => o.prompt.includes(id), wake);
+  }
+}
+
+/** An owner's `hook stop`: records that the turn ended. */
+export function ownerStop(o: { dataRoot: string; sessionId: string; now: number }): void {
+  new OwnerSession(o.dataRoot, o.sessionId).noteTurn("ended", o.now);
 }
 
 export class ClaudeOwnerNotifier implements Notifier {
