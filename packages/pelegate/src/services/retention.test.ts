@@ -71,7 +71,7 @@ test("retention: sweeps once soon after start, then every gcIntervalMs", async (
   assert.equal(calls.length, 2);
   await w.clock.advanceAsync(w.settings.mailbox.gcIntervalMs);
   assert.equal(calls.length, 3);
-  assert.ok(w.trace.events.some((e) => e.source === "retention" && e.phase === "end"));
+  assert.ok(w.trace.of("retention.sweep").some((s) => s.outcome !== undefined));
 });
 
 test("retention: start is idempotent (one timer set, not two)", async (t) => {
@@ -578,4 +578,48 @@ test("retention: the journal's dead-series removal runs after each collection, a
     w.notifier.alerts.some((a) => /journal sweep failed \(EIO\)/.test(a.text)),
     "a failed pass is an issue, not a crash of the lifecycle",
   );
+});
+
+test("retention: each pass sweeps the trace files, and files that stay are one lasting issue (#482)", async (t) => {
+  const w = serviceWorld();
+  t.after(w.cleanup);
+  let sweeps = 0;
+  let collections = 0;
+  let next: () => number = () => 0;
+  const retention = new RetentionLifecycle({
+    ...w.deps,
+    notifier: w.notifier,
+    recovery: {
+      collectGarbage: async () => {
+        collections += 1;
+        return empty();
+      },
+    },
+    traceFiles: {
+      sweep: () => {
+        sweeps += 1;
+        return { deleted: 1, temporary: 0, failed: next() };
+      },
+    },
+  });
+  t.after(() => retention.stop());
+  await retention.start();
+  await advance(w, retention, 0);
+  assert.equal(sweeps, 1);
+  assert.equal(w.notifier.alerts.length, 0, "deleted files are no issue");
+  next = () => sweeps; // another number each time: still the same issue
+  await advance(w, retention, 2 * w.settings.mailbox.gcIntervalMs);
+  assert.equal(sweeps, 3);
+  const texts = w.notifier.alerts.map((alert) => alert.text);
+  assert.equal(texts.length, 1);
+  assert.match(texts[0]!, /trace files could not be deleted.*Check the permissions/s);
+  next = () => {
+    throw new Error("EIO");
+  };
+  await advance(w, retention, w.settings.mailbox.gcIntervalMs);
+  assert.equal(sweeps, 4);
+  await advance(w, retention, w.settings.mailbox.gcIntervalMs);
+  assert.equal(sweeps, 5);
+  assert.equal(collections, 5, "a sweep that throws does not stop the rest of the pass");
+  assert.equal(w.notifier.alerts.length, 1, "and is the same issue");
 });
