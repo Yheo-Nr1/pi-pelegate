@@ -133,6 +133,7 @@ class Run {
   readonly guard: LifecycleGuard;
   labelled = false;
   labelHealthy = false;
+  labelAttempted = false;
   labeling?: Promise<void>;
   labelProblem?: string;
   coreMarkProblem?: string;
@@ -409,6 +410,8 @@ export class PeerServiceImpl implements PeerService {
 
   async #labelOnce(run: Run): Promise<void> {
     const { hc, identity, notifier, logger } = this.#d;
+    const previousAttempt = run.labelAttempted;
+    run.labelAttempted = true;
     const terminal = identity.terminalId!;
     const labels: HcLabels = {
       [LABEL_PEER]: identity.sessionId,
@@ -441,7 +444,9 @@ export class PeerServiceImpl implements PeerService {
     }
     run.labelled = true;
     run.labelHealthy = true;
-    await this.#refreshCoreMark(run);
+    // The first successful label is followed by the startup sweep, which creates the mark.
+    // Renew on retries so a frequent successful relabel cannot leave that mark stale.
+    if (previousAttempt) await this.#refreshCoreMark(run);
   }
 
   async #refreshCoreMark(run: Run): Promise<void> {
