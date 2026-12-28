@@ -132,6 +132,8 @@ const errorText = (error: unknown): string =>
 class Run {
   readonly guard: LifecycleGuard;
   labelled = false;
+  labelHealthy = false;
+  labeling?: Promise<void>;
   labelProblem?: string;
   gcRunning = false;
   attempts = new Map<string, number>();
@@ -192,8 +194,9 @@ export class PeerServiceImpl implements PeerService {
       () => void this.#label(run),
       peerLabelRetryIntervalMs(settings.mailbox.gcIntervalMs, settings.peers.deadInboxGraceMs),
     );
-    run.guard.setTimeout(() => this.#sweep(run), 0);
     await this.#label(run);
+    if (run.guard.disposed) return;
+    run.guard.setTimeout(() => this.#sweep(run), 0);
     this.#drain(run);
   }
 
@@ -323,6 +326,13 @@ export class PeerServiceImpl implements PeerService {
    * (#379). Unavailable outside hc.
    */
   async collectGarbage(signal?: AbortSignal): Promise<Outcome<PeerGcReport>> {
+    return this.#collectGarbage(signal, true);
+  }
+
+  async #collectGarbage(
+    signal: AbortSignal | undefined,
+    includeSelf: boolean,
+  ): Promise<Outcome<PeerGcReport>> {
     return traced(this.#d, "peers", "gc", async () => {
       const unavailable = this.#unavailable();
       if (unavailable) return unavailable;
@@ -335,7 +345,7 @@ export class PeerServiceImpl implements PeerService {
       } catch (error) {
         return hcFailure("server.status", error);
       }
-      const unmarked = collector.markCore(identity.sessionId, coreId);
+      const unmarked = includeSelf ? collector.markCore(identity.sessionId, coreId) : undefined;
       const live = new Set(peers.value.all.map((p) => p.sessionId));
       live.add(identity.sessionId);
       const now = clock.now();
@@ -358,10 +368,10 @@ export class PeerServiceImpl implements PeerService {
   }
 
   async #sweep(run: Run): Promise<void> {
-    if (run.guard.disposed || run.gcRunning || !run.labelled) return;
+    if (run.guard.disposed || run.gcRunning) return;
     run.gcRunning = true;
     try {
-      const outcome = await this.collectGarbage(run.guard.signal);
+      const outcome = await this.#collectGarbage(run.guard.signal, run.labelHealthy);
       if (run.guard.disposed) return;
       if (!outcome.ok) {
         this.#d.logger.warn("peer cleanup skipped; it is retried at the next interval", {
@@ -380,6 +390,17 @@ export class PeerServiceImpl implements PeerService {
   // -- labels --------------------------------------------------------------------------------
 
   async #label(run: Run): Promise<void> {
+    if (run.labeling) return run.labeling;
+    const labeling = this.#labelOnce(run);
+    run.labeling = labeling;
+    try {
+      await labeling;
+    } finally {
+      if (run.labeling === labeling) run.labeling = undefined;
+    }
+  }
+
+  async #labelOnce(run: Run): Promise<void> {
     const { hc, identity, notifier, logger } = this.#d;
     const terminal = identity.terminalId!;
     const labels: HcLabels = {
@@ -391,7 +412,7 @@ export class PeerServiceImpl implements PeerService {
       await hc.label(terminal, labels, run.guard.signal);
     } catch (error) {
       if (run.guard.disposed) return;
-      run.labelled = false;
+      run.labelHealthy = false;
       const unmarked = this.#d.collector.unmarkCore(identity.sessionId);
       if (unmarked !== undefined) notifier.alert(inlineText(unmarked), "warning");
       const message = errorText(error);
@@ -399,7 +420,7 @@ export class PeerServiceImpl implements PeerService {
       if (run.labelProblem !== message) {
         run.labelProblem = message;
         notifier.alert(
-          `pelegate could not label terminal ${terminal} as a peer (${message}), so other sessions cannot list this one. Start or reconnect herdr-core (hc server start); pelegate retries before the peer inbox grace expires.`,
+          `pelegate could not label terminal ${terminal} as a peer (${message}), so other sessions cannot list this one. Start or reconnect herdr-core (hc server start); pelegate keeps retrying.`,
           "warning",
         );
       }
@@ -412,6 +433,7 @@ export class PeerServiceImpl implements PeerService {
       return;
     }
     run.labelled = true;
+    run.labelHealthy = true;
   }
 
   async #unlabel(): Promise<void> {
